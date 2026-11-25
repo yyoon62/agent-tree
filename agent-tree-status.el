@@ -27,14 +27,15 @@
     (done "done" agent-tree-status-done)
     (error "error" agent-tree-status-error)
     (idle "idle" agent-tree-status-idle)
-    (closed "closed" agent-tree-ghost)))
+    (closed "closed" agent-tree-ghost)
+    (stale "unreachable" agent-tree-ghost)))
 
 (defcustom agent-tree-status-symbols
   '((needs-input . "●") (working . "◐") (done . "✓")
-    (error . "✗") (idle . "○") (closed . "·"))
+    (error . "✗") (idle . "○") (closed . "·") (stale . "?"))
   "One single-width symbol per status, colored with the status face.
 Shown in the status column and the legend.  `closed' is a session whose
-buffer is gone."
+buffer is gone; `stale' is one on a remote host that can't be reached."
   :type '(alist :key-type symbol :value-type string)
   :group 'agent-tree)
 

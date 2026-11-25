@@ -56,7 +56,7 @@
 ;; A re-load (e.g. `load-file' on this file) must re-read the modules too,
 ;; otherwise edits to them would not show up.
 (when agent-tree--reload
-  (dolist (module '(agent-tree-core agent-tree-status agent-tree-titles agent-tree-llm agent-tree-events agent-tree-discord agent-tree-render agent-tree-commands agent-tree-moves))
+  (dolist (module '(agent-tree-core agent-tree-status agent-tree-titles agent-tree-llm agent-tree-events agent-tree-discord agent-tree-remote agent-tree-render agent-tree-commands agent-tree-moves))
     (load (expand-file-name (format "%s.el" module) agent-tree--dir) nil t)))
 
 (require 'agent-tree-core)
@@ -65,6 +65,7 @@
 (require 'agent-tree-llm)
 (require 'agent-tree-events)
 (require 'agent-tree-discord)
+(require 'agent-tree-remote)
 (require 'agent-tree-render)
 (require 'agent-tree-commands)
 (require 'agent-tree-moves)
@@ -113,7 +114,7 @@
     ("s" . agent-tree-toggle-show-archived)
     ("P" . agent-tree-replant)
     ("x" . agent-tree-kill)
-    ("gr" . agent-tree-refresh)
+    ("gr" . agent-tree-refresh-now)
     ("gR" . agent-tree-reclassify)
     ("q" . quit-window)))
 
@@ -173,7 +174,9 @@ the other one: a panel (`split') or the whole window (`full')."
         (setq win (select-window (display-buffer buf (agent-tree--panel-action))))
         (set-window-parameter win 'agent-tree-panel t))))
     ;; Draw once the window exists, so the summary can use its full width.
-    (with-current-buffer buf (agent-tree-refresh))))
+    (with-current-buffer buf (agent-tree-refresh))
+    (agent-tree--remote-ensure-timer)
+    (agent-tree--remote-poll t)))
 
 (global-set-key (kbd "C-c v t") #'agent-tree)
 
@@ -187,6 +190,8 @@ the other one: a panel (`split') or the whole window (`full')."
                 (not (string-prefix-p "agent-tree--" (symbol-name sym))))
        (when (get sym 'standard-value)
          (custom-reevaluate-setting sym))))))
+
+(agent-tree--remote-ensure-timer)
 
 (provide 'agent-tree)
 ;;; agent-tree.el ends here

@@ -10,6 +10,7 @@
 (require 'agent-tree-llm)
 (require 'agent-tree-events)
 (require 'agent-tree-discord)
+(require 'agent-tree-remote)
 (require 'agent-tree-render)
 (require 'agent-tree-commands)
 
@@ -78,6 +79,8 @@
              return s)))
 
 (defun agent-tree--finish-move (uid message)
+  (agent-tree--put uid :parent-set t)
+  (agent-tree--put uid :user-placed t)
   (agent-tree--save)
   (agent-tree-refresh)
   (agent-tree--goto-uid uid)
@@ -211,6 +214,8 @@ session's last child; reorder it afterwards with M-j / M-k."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (buf (cdr (assoc uid agent-tree--live))))
+    (when (agent-tree--get uid :host)
+      (user-error "Remote sessions take their titles from the host; rename with R to override"))
     (unless (buffer-live-p buf) (user-error "Session buffer is gone"))
     (unless agent-tree-llm-enabled (user-error "`agent-tree-llm-enabled' is nil"))
     (when (and (string-empty-p (buffer-local-value 'agent-tree--tail buf))
@@ -312,6 +317,9 @@ empty answer removes just that one, and `c' clears them all."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (buf (cdr (assoc uid agent-tree--live))))
+    (when (agent-tree--get uid :host)
+      (user-error "That session runs on %s and would reappear at the next sync; archive it with `a'"
+                  (agent-tree--remote-tag (agent-tree--get uid :host))))
     (cond
      ((buffer-live-p buf)
       (when (y-or-n-p (format "Kill %s? " (buffer-name buf)))
