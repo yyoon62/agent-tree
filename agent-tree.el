@@ -42,6 +42,25 @@
 ;; whether this is a re-load; the end of the file then refreshes them.
 (defvar agent-tree--reload nil)
 (setq agent-tree--reload (featurep 'agent-tree))
+;; Options still at their old default.  Only these get re-evaluated at the end,
+;; so a value you set yourself (e.g. `setopt' in your init) survives a re-load.
+;; Must be worked out now, before the re-load replaces the old defaults.
+(defvar agent-tree--at-default nil)
+(setq agent-tree--at-default
+      (when agent-tree--reload
+        (let (syms)
+          (mapatoms
+           (lambda (sym)
+             (when (and (string-prefix-p "agent-tree-" (symbol-name sym))
+                        (not (string-prefix-p "agent-tree--" (symbol-name sym)))
+                        (get sym 'standard-value)
+                        (boundp sym)
+                        (condition-case nil
+                            (equal (symbol-value sym)
+                                   (eval (car (get sym 'standard-value)) t))
+                          (error nil)))
+               (push sym syms))))
+          syms)))
 ;; `defface' keeps an existing face's stored definition, so forget ours first;
 ;; each `defface' below then installs (and applies) its current definition.
 (when agent-tree--reload
@@ -228,16 +247,14 @@ the other one: a panel (`split') or the whole window (`full')."
 
 (global-set-key (kbd "C-c v t") #'agent-tree)
 
-;; On a re-load, re-evaluate every option's default (customize-saved values
-;; are still honoured).  `defcustom' ignores a re-load, so a changed default
+;; On a re-load, re-evaluate the default of every option still at its old
+;; default (customize-saved values are still honoured).  `defcustom' ignores a re-load, so a changed default
 ;; would never show.  (Faces are handled at the top of the file.)
 (when agent-tree--reload
   (mapatoms
    (lambda (sym)
-     (when (and (string-prefix-p "agent-tree-" (symbol-name sym))
-                (not (string-prefix-p "agent-tree--" (symbol-name sym))))
-       (when (get sym 'standard-value)
-         (custom-reevaluate-setting sym))))))
+     (when (and (memq sym agent-tree--at-default) (get sym 'standard-value))
+       (custom-reevaluate-setting sym)))))
 
 (agent-tree--remote-ensure-timer)
 
