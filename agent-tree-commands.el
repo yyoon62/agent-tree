@@ -107,6 +107,45 @@ it replaces the tree.  WHERE overrides this: `other' or `here'."
     (when (agent-tree--has-children-p uid)
       (agent-tree--set-collapsed uid (not (gethash uid agent-tree--collapsed))))))
 
+(defun agent-tree-jump ()
+  "Jump to a session, chosen by completing on its title, directory and summary.
+Offers every session in the view (archived ones only while shown, and while
+filtering only those the filter shows), including ones inside folded
+parents, which are unfolded to reach it."
+  (interactive)
+  (let* ((cands
+          (let (acc)
+            (maphash
+             (lambda (uid _v)
+               (let ((u uid) (hidden nil))
+                 ;; Hidden if it, or any ancestor, is hidden (as in `agent-tree--collect').
+                 (while (and u (not hidden))
+                   (setq hidden (agent-tree--hidden-p u)
+                         u (agent-tree--effective-parent u)))
+                 (unless (or hidden (not (agent-tree--visible-p uid)))
+                   (push (cons (format "%s  %s  %s"
+                                       (or (agent-tree--get uid :title) "(untitled)")
+                                       (propertize
+                                        (abbreviate-file-name (or (agent-tree--get uid :cwd) ""))
+                                        'face 'shadow)
+                                       (propertize (or (agent-tree--get uid :summary)
+                                                       (agent-tree--get uid :snippet) "")
+                                                   'face 'shadow))
+                               uid)
+                         acc))))
+             agent-tree--meta)
+            (sort acc (lambda (a b) (string< (car a) (car b))))))
+         (_ (unless cands (user-error "No sessions in view")))
+         (choice (completing-read "Jump to session: " (mapcar #'car cands) nil t))
+         (uid (cdr (assoc choice cands))))
+    ;; Unfold the ancestors so the row is drawn.
+    (let ((p (agent-tree--effective-parent uid)))
+      (while p
+        (remhash p agent-tree--collapsed)
+        (setq p (agent-tree--effective-parent p))))
+    (agent-tree-refresh)
+    (agent-tree--goto-uid uid)))
+
 (defun agent-tree-open-fold ()
   "Expand the node at point."
   (interactive)

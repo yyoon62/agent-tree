@@ -97,6 +97,7 @@
     ("a" "archive" agent-tree-archive)
     ("s" "show archived" agent-tree-toggle-show-archived)
     ("F" "filter" agent-tree-filter)
+    ("J" "jump to session" agent-tree-jump)
     ("x" "kill" agent-tree-kill)]
    ["Move"
     ("M-j" "down" agent-tree-move-down)
@@ -141,6 +142,7 @@
     ("n" . agent-tree-new)
     ("N" . agent-tree-new-in-directory)
     ("F" . agent-tree-filter)
+    ("J" . agent-tree-jump)
     ("i" . agent-tree-instruct)
     ("I" . agent-tree-interrupt)
     ("t" . agent-tree-new-task)
