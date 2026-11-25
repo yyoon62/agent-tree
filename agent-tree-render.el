@@ -302,7 +302,8 @@ only matches and their ancestors are included."
               (propertize (concat "RET open · o other pane · O here · n new · N new in directory · f fork · F filter\n"
                                   "R rename · a archive · s show archived · TAB fold · z1-9 depth"
                                   " · gr refresh · gR re-title · q quit\n"
-                                  "M-j/M-k move down/up · M-h/M-l out of/into parent · r replant · u undo move · U restore fork parent\n")
+                                  "M-j/M-k move down/up · M-h/M-l out of/into parent · r replant · u undo move · U restore fork parent\n"
+                                  "i send instruction · I stop its turn · t new task on a remote host\n")
                           'face 'agent-tree-time))
       (when (and agent-tree-remote-hosts (eq agent-tree-remote-placement 'mixed))
         (dolist (h agent-tree-remote-hosts)

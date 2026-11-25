@@ -34,7 +34,7 @@
 (defvar ssh-canned (write-script "ssh-canned" "#!/bin/sh\ncat >/dev/null; cat \"$CANNED_JSON\"\n"))
 (defvar ssh-fail (write-script "ssh-fail" "#!/bin/sh\ncat >/dev/null; echo 'ssh: connect to host pi.local port 22: No route to host' >&2; exit 255\n"))
 (defvar ssh-hang (write-script "ssh-hang" "#!/bin/sh\nexec sleep 60\n"))   ; exec: killing it kills the sleep, no orphan holding the pipe
-(defvar ssh-real (write-script "ssh-real" "#!/bin/sh\nwhile [ \"$1\" != python3 ]; do shift; done\nexec env HOME=\"$FAKE_HOME\" \"$@\"\n"))
+(defvar ssh-real (write-script "ssh-real" "#!/bin/sh\n# like ssh: everything after the host is joined and run by a shell\nwhile [ \"$1\" != python3 ]; do shift; done\nexec env HOME=\"$FAKE_HOME\" sh -c \"$*\"\n"))
 (setq agent-tree-remote-ssh-program ssh-canned)   ; never the real ssh
 
 ;; ---- canned snapshots --------------------------------------------------------------
@@ -194,6 +194,21 @@
   (check "f (fork) says to fork it there" (string-match-p "runs on pi" (or (cmd-error #'agent-tree-fork (uid 1)) "")))
   (check "gR explains remote titles" (string-match-p "Remote sessions" (or (cmd-error #'agent-tree-reclassify (uid 1)) "")))
   (check "x says to archive instead" (string-match-p "archive it" (or (cmd-error #'agent-tree-kill (uid 1)) "")))
+
+  (message "i on rows that can't take it remotely, and on a local row:")
+  (check "i on a remote session not hosted in the host's Emacs (e.g. claude in tmux) points you to RET"
+         (string-match-p "outside its Emacs" (or (cmd-error #'agent-tree-instruct (uid 1)) "")))
+  (agent-tree--remote-set "pi" :ok nil :error "timed out after 20s")
+  (check "i when the host is unreachable says so" (string-match-p "unreachable (timed out after 20s)" (or (cmd-error #'agent-tree-instruct (uid 1)) "")))
+  (agent-tree--remote-set "pi" :ok t)
+  (let (got)
+    (cl-letf (((symbol-function 'agent-shell-insert) (lambda (&rest args) (setq got args))))
+      (with-current-buffer agent-tree-buffer-name
+        (agent-tree--goto-uid (agent-tree--ensure-uid local)) (agent-tree-instruct))
+      (with-current-buffer "*agent-tree compose*" (insert "run the linter") (agent-tree-compose-send)))
+    (check "i on a local session sends the text into it without opening it"
+           (and (equal (plist-get got :text) "run the linter") (plist-get got :submit) (plist-get got :no-focus) (eq (plist-get got :shell-buffer) local))))
+  (check "the compose buffer is gone after sending" (null (get-buffer "*agent-tree compose*")))
 
   (message "jump in (RET):")
   (let ((calls 0) last-name last-command)

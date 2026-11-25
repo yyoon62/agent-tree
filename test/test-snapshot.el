@@ -146,4 +146,42 @@
         (check "and the snapshot says a tmux server exists" (eq (alist-get 'tmux data) t))))
     (call-process "tmux" nil nil nil "kill-server")))
 
+;; ---- asking the Emacs that hosts the sessions (--emacsclient) ---------------------------------
+(message "the host's Emacs (--emacsclient):")
+(let* ((h3 (expand-file-name "emacs-home" agent-tree-test-tmp))
+       (proj (expand-file-name ".claude/projects/-srv" h3))
+       (sid-x "aaaaaaaa-0000-0000-0000-0000000000aa")
+       (sid-new "bbbbbbbb-0000-0000-0000-0000000000bb")
+       (marker (expand-file-name "emacsclient-was-called" agent-tree-test-tmp))
+       (export (json-serialize
+                (list :ok t :version 1 :sessions
+                      (vector (list :sid sid-x :title "Billing (renamed on the host)" :title_source "user"
+                                    :emoji "💳" :status "needs-input" :summary "Pick a rollback window" :busy :false
+                                    :buffer "agent: Billing")
+                              (list :sid sid-new :title "Just started" :title_source :null :emoji :null
+                                    :status "working" :summary :null :busy t :buffer "Claude Agent @ pi"
+                                    :cwd "/srv" :activity now)))))
+       (fake-ec (expand-file-name "fake-emacsclient" agent-tree-test-tmp)))
+  (make-directory proj t)
+  (write-json-lines (expand-file-name (concat sid-x ".jsonl") proj) (list (msg "user" "migrate billing") (asst "Which window?")))
+  (write-region (concat "#!/bin/sh\n"
+                        (format "touch %s\n" marker)
+                        (format "echo '\"%s\"'\n" (base64-encode-string export t)))
+                nil fake-ec)
+  (set-file-modes fake-ec #o755)
+  (let* ((home h3)
+         (data (run-snapshot "--emacsclient" fake-ec))
+         (x (by-sid data sid-x)) (n (by-sid data sid-new)))
+    (check "the snapshot says the host's Emacs answered" (eq (alist-get 'emacs data) t))
+    (check "a session it hosts carries its title, status and summary" (and (equal (alist-get 'title (alist-get 'emacs x)) "Billing (renamed on the host)") (equal (alist-get 'status (alist-get 'emacs x)) "needs-input") (equal (alist-get 'summary (alist-get 'emacs x)) "Pick a rollback window")))
+    (check "...and counts as alive (it runs in that Emacs)" (eq (alist-get 'alive x) t))
+    (check "a session too new to have a transcript is still listed" (and n (eq (alist-get 'alive n) t) (equal (alist-get 'title n) "Just started"))))
+  (delete-file marker)
+  (let* ((home h3) (data (run-snapshot "--emacsclient" "false")))
+    (check "an Emacs that doesn't answer: the snapshot still works, just without it" (and (listp data) (not (eq (alist-get 'emacs data) t)) (by-sid data sid-x) (null (alist-get 'emacs (by-sid data sid-x))))))
+  (let* ((home h3) (process-environment (cons (concat "PATH=" agent-tree-test-tmp ":" (getenv "PATH")) process-environment)))
+    (copy-file fake-ec (expand-file-name "emacsclient" agent-tree-test-tmp) t)
+    (run-snapshot)
+    (check "without --emacsclient no Emacs is ever contacted (not even an emacsclient on PATH)" (not (file-exists-p marker)))))
+
 (message "FAILS: %d" fails)

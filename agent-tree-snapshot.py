@@ -16,6 +16,13 @@ It can also run locally (that is how it is tested).  It reads:
                                   session through the parent pids they list
   tmux                            which pane a live session runs in
 
+With --emacsclient CMD, the Emacs on this machine that runs the sessions
+(agent-tree-host.el loaded in its server) is asked too: its agent-tree knows
+the real agent-shell status, titles and summaries, and which sessions it hosts
+(those can take instructions).  CMD is split like a shell would and $VARS are
+expanded, e.g. '$HOME/.local/bin/emacsclient'.  No Emacs is ever contacted
+without it; everything above works either way.
+
 Set HOME to point it at a different tree (for tests).  Never reads the *.key
 files or ~/.ask-human/.env.
 
@@ -25,13 +32,19 @@ Output (one JSON object):
                  "status", "activity", "started", "first_prompt",
                  "last_prompt", "last_text", "fork_parent", "entrypoint",
                  "tmux": {"session", "window", "pane"} | null,
-                 "discord": {"thread", "waiting", "updated"} | null}]}
+                 "discord": {"thread", "waiting", "updated"} | null,
+                 "emacs": {"title", "title_source", "emoji", "status",
+                           "summary", "busy", "buffer"} | null}],
+   "emacs": bool}
 """
 
 import argparse
+import base64
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -247,11 +260,37 @@ def discord_for(live):
     return out
 
 
+def emacs_export(command):
+    """Ask the Emacs reached by COMMAND (an emacsclient command line) for its
+    sessions; None if there is none, or no answer."""
+    if not command:
+        return None
+    cmd = [os.path.expandvars(os.path.expanduser(w)) for w in shlex.split(command)]
+    if not (os.path.exists(cmd[0]) or shutil.which(cmd[0])):
+        return None
+    request = base64.b64encode(json.dumps({"op": "export"}).encode()).decode()
+    try:
+        out = subprocess.run(cmd + ["-e", '(agent-tree-host-call "%s")' % request],
+                             capture_output=True, text=True, timeout=6)
+    except Exception:
+        return None
+    match = re.search(r'"([A-Za-z0-9+/=]+)"', out.stdout or "")
+    if out.returncode != 0 or not match:
+        return None
+    try:
+        data = json.loads(base64.b64decode(match.group(1)).decode("utf-8"))
+    except Exception:
+        return None
+    return data if data.get("ok") else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=3.0,
                     help="include closed sessions touched within this many days")
     ap.add_argument("--max", type=int, default=60, help="most sessions to describe")
+    ap.add_argument("--emacsclient", default=None,
+                    help="emacsclient command reaching the Emacs that hosts the sessions")
     args = ap.parse_args()
 
     now = time.time()
@@ -328,8 +367,33 @@ def main():
             "discord": discord.get(sid),
         })
 
+    # What this machine's Emacs knows about the sessions it runs.
+    exported = emacs_export(args.emacsclient)
+    if exported:
+        by_sid = {s["sid"]: s for s in sessions}
+        for e in exported.get("sessions") or []:
+            sid = e.get("sid")
+            if not sid:
+                continue  # still starting: no session id yet
+            info = {k: e.get(k) for k in ("title", "title_source", "emoji", "status",
+                                          "summary", "busy", "buffer")}
+            if sid in by_sid:
+                by_sid[sid]["emacs"] = info
+                by_sid[sid]["alive"] = True
+            else:  # e.g. so new its transcript isn't written yet
+                sessions.append({
+                    "sid": sid, "cwd": e.get("cwd"), "title": e.get("title"),
+                    "title_source": "emacs", "alive": True, "pid": None,
+                    "status": "busy" if e.get("busy") else "idle",
+                    "activity": e.get("activity") or now, "started": None,
+                    "first_prompt": None, "last_prompt": None, "last_text": None,
+                    "fork_parent": e.get("fork_parent_sid"), "entrypoint": None,
+                    "tmux": None, "discord": None, "emacs": info,
+                })
+        sessions.sort(key=lambda s: s["activity"] or 0, reverse=True)
+
     json.dump({"version": 1, "host": socket.gethostname(), "time": now,
-               "tmux": bool(panes), "sessions": sessions},
+               "tmux": bool(panes), "emacs": bool(exported), "sessions": sessions},
               sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
 
