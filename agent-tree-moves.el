@@ -205,7 +205,7 @@ session's last child; reorder it afterwards with M-j / M-k."
            (format "Put %s back at the top level" (agent-tree--get uid :title))))))
 
 (defun agent-tree-new-in-directory ()
-  "Start a brand-new session, asking which directory to start it in."
+  "Start a brand-new session, asking which directory (and agent) to use."
   (interactive)
   (agent-tree-new t))
 
@@ -268,7 +268,7 @@ buffer stays open.  Sending a new prompt in it unarchives it."
     (message (if new "%s" "Filter cleared") (and new (agent-tree--filter-line)))))
 
 (defun agent-tree-filter ()
-  "Filter the tree by status, text, directory or recent activity.
+  "Filter the tree by status, text, directory, agent or recent activity.
 Criteria combine (all must match).  A matching session stays under its
 parents, which are dimmed if they don't match themselves, and folding is
 ignored so no match is hidden.  Choose a criterion again to change it; an
@@ -276,7 +276,8 @@ empty answer removes just that one, and `c' clears them all."
   (interactive)
   (pcase (car (read-multiple-choice
                "Filter by"
-               '((?s "status") (?t "text") (?d "directory") (?a "active within")
+               '((?s "status") (?t "text") (?d "directory") (?g "agent")
+                 (?a "active within")
                  (?c "clear all"))))
     (?s (let* ((labels (mapcar #'cadr agent-tree--status-info))
                (current (mapcar (lambda (st) (cadr (assq st agent-tree--status-info)))
@@ -302,6 +303,14 @@ empty answer removes just that one, and `c' clears them all."
                                              (hash-table-values agent-tree--meta))))
                           nil nil (plist-get agent-tree--filter :dir))))
                 (and (not (string-empty-p dir)) dir))))
+    (?g (let* ((known (delete-dups
+                       (append agent-tree-agents
+                               (mapcar #'agent-tree--agent-of (hash-table-keys agent-tree--meta)))))
+               (picked (completing-read-multiple
+                        "Agent (comma-separated; empty removes): "
+                        (mapcar #'symbol-name known) nil t
+                        (mapconcat #'symbol-name (plist-get agent-tree--filter :agent) ","))))
+          (agent-tree--filter-put :agent (mapcar #'intern picked))))
     (?a (agent-tree--filter-put
          :within (let ((choice (completing-read
                                 "Active within (empty removes): "

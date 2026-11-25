@@ -28,6 +28,7 @@
 (require 'map)
 
 (defvar agent-shell-context-sources)   ; agent-shell's option; bound dynamically below
+(defvar agent-shell-preferred-agent-config)  ; also bound dynamically (agent-tree--with-agent)
 (declare-function agent-shell-buffers "agent-shell")
 (declare-function agent-shell-session-id "agent-shell")
 (declare-function agent-shell-last-activity-time "agent-shell")
@@ -303,6 +304,65 @@ A turn whose last message ends in a question mark also counts."
       (nth (mod (sxhash-equal (car (split-string title " " t))) (length agent-tree-fallback-emojis))
            agent-tree-fallback-emojis)))
 
+;;;; Agents -------------------------------------------------------------------
+;; Each session remembers which agent runs it (its agent-shell identifier, e.g.
+;; `claude-code' or `opencode') as :agent, so it is resumed with that agent.
+
+(defcustom agent-tree-agents nil
+  "Agents (agent-shell identifiers) to start new sessions with.
+The first is the default: `n' uses it, while `N' and `t' ask which one
+when there are several.  A fork always keeps its parent's agent.  With nil,
+new sessions start however agent-shell would (see
+`agent-shell-preferred-agent-config').  For example:
+
+  (setopt agent-tree-agents \\='(claude-code opencode))"
+  :type '(repeat symbol))
+
+(defcustom agent-tree-agent-tags '((opencode . "oc"))
+  "Short label shown before the title of sessions run by an agent.
+An alist (IDENTIFIER . TAG).  Agents not listed get no tag."
+  :type '(alist :key-type symbol :value-type string))
+
+(defface agent-tree-agent-tag '((t :inherit font-lock-constant-face))
+  "Face for an agent's tag on a session's row (e.g. \"oc\").")
+
+(defun agent-tree--buffer-agent (buf)
+  "The agent-shell identifier of the agent running in BUF, or nil."
+  (ignore-errors
+    (map-nested-elt (buffer-local-value 'agent-shell--state buf)
+                    '(:agent-config :identifier))))
+
+(defun agent-tree--agent-of (uid)
+  "The agent of session UID.  Sessions saved before agents were tracked are Claude."
+  (or (agent-tree--get uid :agent) 'claude-code))
+
+(defun agent-tree--agent-tag-string (uid)
+  "The agent tag shown before session UID's title, or \"\"."
+  (if-let* ((tag (alist-get (agent-tree--agent-of uid) agent-tree-agent-tags)))
+      (propertize (concat tag " ") 'face 'agent-tree-agent-tag
+                  'help-echo (format "Agent: %s" (agent-tree--agent-of uid)))
+    ""))
+
+(defun agent-tree--read-agent (&optional prompt)
+  "The agent for a new session: ask when `agent-tree-agents' has several.
+Return nil when `agent-tree-agents' is nil (agent-shell decides)."
+  (if (cdr agent-tree-agents)
+      (intern (completing-read (or prompt "Agent: ")
+                               (mapcar #'symbol-name agent-tree-agents)
+                               nil t nil nil (symbol-name (car agent-tree-agents))))
+    (car agent-tree-agents)))
+
+(defmacro agent-tree--with-agent (agent &rest body)
+  "Run BODY with agent-shell set to start AGENT (an identifier) without asking.
+With AGENT nil, BODY runs with agent-shell's own settings."
+  (declare (indent 1))
+  (let ((a (make-symbol "agent")))
+    ;; `dlet': the binding must be dynamic in whichever file expands this.
+    `(let ((,a ,agent))
+       (dlet ((agent-shell-preferred-agent-config
+               (if ,a (cons 'auto ,a) (bound-and-true-p agent-shell-preferred-agent-config))))
+         ,@body))))
+
 (defcustom agent-tree-claude-projects-dir "~/.claude/projects"
   "Where Claude Code stores session transcripts (*/SESSION-ID.jsonl).
 These record `forkedFrom', which links forks even if they were made before
@@ -357,9 +417,11 @@ FOUND is nil when no transcript exists."
                    when hit return hit))))))
 
 (defun agent-tree--backfill-snippet (uid)
-  "Fill UID's snippet from Claude's transcript if it has none yet."
+  "Fill UID's snippet from Claude's transcript if it has none yet.
+Other agents' sessions get theirs from live events only."
   (let ((sid (agent-tree--get uid :session-id)))
-    (when (and sid (not (agent-tree--get uid :snippet))
+    (when (and sid (eq (agent-tree--agent-of uid) 'claude-code)
+               (not (agent-tree--get uid :snippet))
                (not (agent-tree--get uid :snippet-checked)))
       (agent-tree--put uid :snippet-checked t)
       (when-let* ((hit (agent-tree--claude-last-message sid)))
@@ -372,9 +434,12 @@ FOUND is nil when no transcript exists."
 (defun agent-tree--infer-parent (uid)
   "Learn UID's true fork parent from Claude's transcript.
 Records it as :fork-parent (the lineage, never moved), and also as :parent
-(where the tree shows it) if the session hasn't been placed yet."
+(where the tree shows it) if the session hasn't been placed yet.
+Only Claude sessions have such transcripts; other agents' forks are known
+from the `agent-shell--start' advice (see `agent-tree--record-fork')."
   (let ((sid (agent-tree--get uid :session-id)))
-    (when (and sid (not (agent-tree--get uid :parent-checked)))
+    (when (and sid (eq (agent-tree--agent-of uid) 'claude-code)
+               (not (agent-tree--get uid :parent-checked)))
       (pcase (agent-tree--claude-parent-session sid)
         (`(t . ,psid)
          (agent-tree--put uid :parent-checked t)

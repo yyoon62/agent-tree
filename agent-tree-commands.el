@@ -78,7 +78,8 @@ it replaces the tree.  WHERE overrides this: `other' or `here'."
      ((agent-tree--get uid :host) (agent-tree--open-remote uid where))
      ((agent-tree--get uid :session-id)
       (let ((sid (agent-tree--get uid :session-id)))
-        (when (y-or-n-p (format "Buffer is gone; resume session %s? " sid))
+        (when (y-or-n-p (format "Buffer is gone; resume %s session %s? "
+                                (agent-tree--agent-of uid) sid))
           (agent-tree--prepare-window where)
           ;; Claude keeps sessions per project directory, so resume from the
           ;; session's own directory.  The `agent-shell--start' advice ties
@@ -87,7 +88,10 @@ it replaces the tree.  WHERE overrides this: `other' or `here'."
                  (default-directory (if (and cwd (file-directory-p cwd))
                                         (file-name-as-directory (expand-file-name cwd))
                                       default-directory)))
-            (agent-shell-resume-session sid)))))
+            ;; Resume with the agent that ran it, never the default one: a
+            ;; session id means nothing to another agent.
+            (agent-tree--with-agent (agent-tree--agent-of uid)
+              (agent-shell-resume-session sid))))))
      (t (user-error "Session has no id; cannot resume")))))
 
 (defun agent-tree-open-other ()
@@ -267,15 +271,18 @@ parents, which are unfolded to reach it."
 
 (declare-function agent-shell-new-shell "agent-shell")
 
-(defun agent-tree--start-session (dir)
+(defun agent-tree--start-session (dir &optional agent)
   "Start a brand-new agent-shell session in DIR and return its buffer.
+AGENT is an agent-shell identifier; nil means the first of
+`agent-tree-agents' (or, if that is nil, whatever agent-shell picks).
 It opens where RET would open one.  Call from the tree."
   (let ((tree (current-buffer)))
     (setq agent-tree--last-started nil)
     (agent-tree--prepare-window nil)
     (let ((default-directory (file-name-as-directory (expand-file-name dir)))
           (agent-shell-context-sources nil))  ; never paste tree text into it
-      (agent-shell-new-shell))
+      (agent-tree--with-agent (or agent (car agent-tree-agents))
+        (agent-shell-new-shell)))
     (run-with-timer 0.5 nil
                     (lambda (tb) (when (buffer-live-p tb)
                                    (with-current-buffer tb (agent-tree-refresh))))
@@ -285,15 +292,17 @@ It opens where RET would open one.  Call from the tree."
 (defun agent-tree-new (&optional ask-dir)
   "Start a brand-new agent-shell session: a new topic, not a fork.
 It starts in the directory of the session at point (or this buffer's
-directory).  With a prefix argument ASK-DIR, prompt for the directory.
-The session opens where RET would open one."
+directory), with the first agent of `agent-tree-agents'.  With a prefix
+argument ASK-DIR, prompt for the directory, and for the agent if there
+are several.  The session opens where RET would open one."
   (interactive "P")
   (let* ((uid (agent-tree--uid-at-point))
          (cwd (and uid (agent-tree--get uid :cwd)))
          (dir (cond (ask-dir (read-directory-name "Start new session in: "))
                     ((and cwd (file-directory-p cwd)) cwd)
-                    (t default-directory))))
-    (agent-tree--start-session dir)))
+                    (t default-directory)))
+         (agent (and ask-dir (agent-tree--read-agent))))
+    (agent-tree--start-session dir agent)))
 
 (provide 'agent-tree-commands)
 ;;; agent-tree-commands.el ends here

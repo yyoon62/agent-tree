@@ -64,7 +64,7 @@
 (declare-function term-char-mode "term")
 
 (defcustom agent-tree-remote-hosts nil
-  "Other machines whose Claude sessions appear in the tree.
+  "Other machines whose agent sessions (Claude, OpenCode) appear in the tree.
 Each element is (NAME . PLIST).  NAME labels the host (it is also the tag
 on its rows).  PLIST may hold :ssh (the ssh destination, default NAME),
 :tag (a shorter label), :days (closed sessions touched this recently are
@@ -129,7 +129,7 @@ the first call takes seconds, later ones a fraction of a second."
   :group 'agent-tree)
 
 (defcustom agent-tree-remote-agent-env
-  '("PATH=$HOME/.local/node/bin:$HOME/.local/bin:$PATH")
+  '("PATH=$HOME/.local/node/bin:$HOME/.local/bin:$HOME/.opencode/bin:$PATH")
   "Variable assignments put before the agent command on a remote host.
 A non-interactive ssh shell may not have the agent (or node) on PATH.  A
 host's :env in `agent-tree-remote-hosts' overrides it."
@@ -226,6 +226,7 @@ terminal buffer called NAME and returns the buffer."
          (title (or (alist-get 'title s)
                     (and first (agent-tree--title-from-prompt first nil)))))
     (agent-tree--put uid :cwd (alist-get 'cwd s))
+    (agent-tree--put uid :agent (intern (or (alist-get 'agent s) "claude-code")))
     (agent-tree--put uid :activity (alist-get 'activity s))
     (agent-tree--put uid :first-prompt first)
     (agent-tree--put uid :remote-alive (and (alist-get 'alive s) t))
@@ -539,20 +540,23 @@ A fork copies the config, so it runs on the same host too."
                               :process))))
          (and (processp proc) (not (process-live-p proc))))))
 
-(defun agent-tree--remote-config ()
-  "The agent-shell config to run on a host: the preferred one, else Claude."
+(defun agent-tree--remote-config (&optional agent)
+  "The agent-shell config to run on a host.
+AGENT is an agent-shell identifier; without it, the preferred agent.
+Falls back to Claude."
   (require 'agent-shell nil t)
   (or (and (fboundp 'agent-shell--auto-preferred-config)
-           (agent-shell--auto-preferred-config))
+           (agent-tree--with-agent agent (agent-shell--auto-preferred-config)))
       (and (fboundp 'agent-shell-anthropic-make-claude-code-config)
            (agent-shell-anthropic-make-claude-code-config))
       (user-error "No agent configured in agent-shell")))
 
-(defun agent-tree--remote-start (name dir &optional session-id)
+(defun agent-tree--remote-start (name dir &optional session-id agent)
   "Open an agent-shell buffer here whose agent runs on host NAME in DIR.
-DIR is an absolute path there.  With SESSION-ID, resume that session."
+DIR is an absolute path there.  With SESSION-ID, resume that session.
+AGENT is the agent-shell identifier to run (default: the preferred one)."
   (let ((cwd (agent-tree--remote-mirror name dir))
-        (config (agent-tree--remote-wrap-config (agent-tree--remote-config))))
+        (config (agent-tree--remote-wrap-config (agent-tree--remote-config agent))))
     (if session-id
         (agent-shell--start :config config :cwd cwd :new-session t :session-id session-id)
       (agent-shell--start :config config :cwd cwd :new-session t :session-strategy 'new))))
@@ -618,7 +622,7 @@ replaced."
       (agent-tree--prepare-window where)
       (agent-tree--remote-start host (agent-tree--remote-absolute
                                       host (or (agent-tree--get uid :cwd) "~"))
-                                sid)))))
+                                sid (agent-tree--agent-of uid))))))
 
 (defun agent-tree-refresh-now ()
   "Redraw the tree and re-check the remote hosts right away."
@@ -717,7 +721,8 @@ If the agent is busy, it is queued and runs after the current turn."
 (defun agent-tree-new-task ()
   "Open a new agent-shell session whose agent runs on a remote host.
 The host is the one of the session at point, else the only one configured,
-else you pick.  The directory is on that host."
+else you pick.  The directory is on that host.  The agent is asked for
+when `agent-tree-agents' has several."
   (interactive)
   (unless agent-tree-remote-hosts (user-error "No remote host configured (`agent-tree-remote-hosts')"))
   (let* ((uid (agent-tree--uid-at-point))
@@ -728,11 +733,12 @@ else you pick.  The directory is on that host."
                      (caar agent-tree-remote-hosts))))
          (tag (agent-tree--remote-tag host)))
     (agent-tree--remote-require-up host)
-    (let ((dir (agent-tree--remote-absolute
-                host (read-string (format "Directory on %s: " tag)
-                                  (or (and here (agent-tree--get uid :cwd)) "~")))))
+    (let* ((dir (agent-tree--remote-absolute
+                 host (read-string (format "Directory on %s: " tag)
+                                   (or (and here (agent-tree--get uid :cwd)) "~"))))
+           (agent (agent-tree--read-agent (format "Agent on %s: " tag))))
       (agent-tree--prepare-window nil)
-      (agent-tree--remote-start host dir))))
+      (agent-tree--remote-start host dir nil agent))))
 
 (defun agent-tree-interrupt ()
   "Stop the current turn of the session at point."

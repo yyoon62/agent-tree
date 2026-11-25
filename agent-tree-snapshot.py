@@ -15,13 +15,15 @@ It can also run locally (that is how it is tested).  It reads:
   ~/.ask-human/sessions/*.json    sessions in Discord mode; joined to a
                                   session through the parent pids they list
   tmux                            which pane a live session runs in
+  ~/.local/share/opencode/opencode.db
+                                  OpenCode's sessions (SQLite, opened read-only)
 
 Set HOME to point it at a different tree (for tests).  Never reads the *.key
 files or ~/.ask-human/.env.
 
 Output (one JSON object):
   {"version": 1, "host": str, "home": str, "time": epoch, "tmux": bool,
-   "sessions": [{"sid", "cwd", "title", "title_source", "alive", "pid",
+   "sessions": [{"sid", "agent", "cwd", "title", "title_source", "alive", "pid",
                  "status", "activity", "started", "first_prompt",
                  "last_prompt", "last_text", "fork_parent", "entrypoint",
                  "tmux": {"session", "window", "pane"} | null,
@@ -33,6 +35,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -41,6 +44,8 @@ from pathlib import Path
 HOME = Path.home()
 CLAUDE = Path(os.environ.get("AGENT_TREE_CLAUDE_DIR", HOME / ".claude"))
 ASK_HUMAN = Path(os.environ.get("ASK_HUMAN_STATE_DIR", HOME / ".ask-human" / "sessions"))
+OPENCODE_DB = Path(os.environ.get("AGENT_TREE_OPENCODE_DB",
+                                  HOME / ".local" / "share" / "opencode" / "opencode.db"))
 
 HEAD_BYTES = 64 * 1024
 TAIL_BYTES = 256 * 1024
@@ -247,6 +252,77 @@ def discord_for(live):
     return out
 
 
+def opencode_sessions(now, days, limit):
+    """Recent top-level OpenCode sessions, in the same shape as Claude's.
+
+    OpenCode keeps everything in one SQLite database, opened read-only here.
+    It has no per-process session files, so a session counts as alive (open
+    somewhere) only while it is in a turn: busy since it was last idle.
+    Returns [] when OpenCode isn't installed or its schema isn't understood.
+    """
+    if not OPENCODE_DB.exists():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+    except Exception:
+        return []
+    out = []
+    try:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT id, directory, title, fork_session_id, time_created, time_updated,"
+            " time_busy, time_idle FROM session_v2"
+            " WHERE parent_id IS NULL AND time_archived IS NULL AND time_updated >= ?"
+            " ORDER BY time_updated DESC LIMIT ?",
+            (int((now - days * 86400) * 1000), limit)).fetchall()
+        for r in rows:
+            sid = r["id"]
+            users = [m["text"] for m in (
+                json_or_none(d) for (d,) in con.execute(
+                    "SELECT data FROM session_message WHERE session_id = ? AND type = 'user'"
+                    " ORDER BY seq", (sid,)))
+                if isinstance(m, dict) and isinstance(m.get("text"), str) and m["text"].strip()]
+            if not users and not r["title"]:
+                continue  # opened but never used
+            last_ai = con.execute(
+                "SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant'"
+                " ORDER BY seq DESC LIMIT 1", (sid,)).fetchone()
+            last_text = None
+            if last_ai:
+                texts = [p.get("text", "") for p in (
+                    json_or_none(d) for (d,) in con.execute(
+                        "SELECT data FROM session_part WHERE message_id = ? AND type = 'text'"
+                        " ORDER BY ordinal", (last_ai[0],)))
+                    if isinstance(p, dict)]
+                joined = "\n\n".join(t for t in texts if t.strip())
+                last_text = tail_clip(joined, 1000) if joined else None
+            busy = bool(r["time_busy"]) and (r["time_idle"] or 0) < r["time_busy"]
+            out.append({
+                "sid": sid, "agent": "opencode", "cwd": r["directory"],
+                "title": r["title"], "title_source": "ai" if r["title"] else None,
+                "alive": busy, "pid": None, "status": "busy" if busy else None,
+                "activity": r["time_updated"] / 1000.0,
+                "started": r["time_created"] / 1000.0,
+                "first_prompt": clip(users[0], 400) if users else None,
+                "last_prompt": clip(users[-1], 400) if users else None,
+                "last_text": last_text,
+                "fork_parent": r["fork_session_id"], "entrypoint": "opencode",
+                "tmux": None, "discord": None,
+            })
+    except sqlite3.Error:
+        return out
+    finally:
+        con.close()
+    return out
+
+
+def json_or_none(text):
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=3.0,
@@ -327,6 +403,11 @@ def main():
             "tmux": tmux_for(int(facts["pid"]), panes) if panes else None,
             "discord": discord.get(sid),
         })
+
+    for s in sessions:
+        s["agent"] = "claude-code"
+    sessions.extend(opencode_sessions(now, args.days, args.max))
+    sessions.sort(key=lambda s: s["activity"] or 0, reverse=True)
 
     json.dump({"version": 1, "host": socket.gethostname(), "home": str(HOME), "time": now,
                "tmux": bool(panes), "sessions": sessions},
