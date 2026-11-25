@@ -80,6 +80,46 @@
 
 (defvar agent-tree-mode-map (make-sparse-keymap))
 
+(require 'transient)
+
+(transient-define-prefix agent-tree-help ()
+  "Keys available in the agent tree."
+  [["Open"
+    ("RET" "open" agent-tree-open)
+    ("o" "other pane" agent-tree-open-other)
+    ("O" "here" agent-tree-open-here)
+    ("n" "new" agent-tree-new)
+    ("N" "new in directory" agent-tree-new-in-directory)
+    ("f" "fork" agent-tree-fork)]
+   ["Organize"
+    ("R" "rename" agent-tree-rename)
+    ("E" "set emoji" agent-tree-set-emoji)
+    ("a" "archive" agent-tree-archive)
+    ("s" "show archived" agent-tree-toggle-show-archived)
+    ("F" "filter" agent-tree-filter)
+    ("x" "kill" agent-tree-kill)]
+   ["Move"
+    ("M-j" "down" agent-tree-move-down)
+    ("M-k" "up" agent-tree-move-up)
+    ("M-h" "out of parent" agent-tree-promote)
+    ("M-l" "into parent" agent-tree-demote)
+    ("r" "replant" agent-tree-replant)
+    ("u" "undo move" agent-tree-undo-move)
+    ("U" "restore fork parent" agent-tree-restore-lineage)]]
+  [["Fold"
+    ("TAB" "toggle" agent-tree-toggle-fold)
+    ("zR" "unfold all" agent-tree-unfold-all)
+    ("zM" "fold all" agent-tree-fold-all)
+    ("z1" "show depth 1 (z1-z9)" (lambda () (interactive) (agent-tree-show-depth 1)))]
+   ["Session"
+    ("i" "send instruction" agent-tree-instruct)
+    ("I" "stop its turn" agent-tree-interrupt)
+    ("t" "new task on remote host" agent-tree-new-task)]
+   ["Tree"
+    ("gr" "refresh" agent-tree-refresh-now)
+    ("gR" "re-title" agent-tree-reclassify)
+    ("q" "quit" quit-window)]])
+
 (defconst agent-tree--bindings
   '(("RET" . agent-tree-open)
     ("o" . agent-tree-open-other)
@@ -121,6 +161,7 @@
     ("x" . agent-tree-kill)
     ("gr" . agent-tree-refresh-now)
     ("gR" . agent-tree-reclassify)
+    ("?" . agent-tree-help)
     ("q" . quit-window)))
 
 (dotimes (i 9)

@@ -262,14 +262,19 @@ only matches and their ancestors are included."
   (beginning-of-line)
   (back-to-indentation))
 
-(defun agent-tree--legend ()
-  "One line explaining the status symbols, with counts where non-zero."
+(defun agent-tree--view-uids (roots children)
+  "Hash of the uids of the rows shown: not hidden, and passing the filter."
+  (let ((seen (make-hash-table :test 'equal)))
+    (dolist (r roots)
+      (dolist (row (agent-tree--collect r 0 children))
+        (puthash (car row) t seen)))
+    seen))
+
+(defun agent-tree--legend (view)
+  "One line explaining the status symbols, with counts where non-zero.
+Counts cover only the sessions in VIEW (see `agent-tree--view-uids')."
   (let ((counts (make-hash-table)))
-    (maphash (lambda (u _v)
-               (let ((host (agent-tree--get u :host)))
-                 (unless (and host (not (agent-tree--remote-configured-p host)))
-                   (cl-incf (gethash (agent-tree--status-of u) counts 0)))))
-             agent-tree--meta)
+    (maphash (lambda (u _v) (cl-incf (gethash (agent-tree--status-of u) counts 0))) view)
     (concat
      (mapconcat
      (lambda (st)
@@ -282,7 +287,7 @@ only matches and their ancestors are included."
      (append '(needs-input working done error idle closed)
              (when (> (gethash 'stale counts 0) 0) '(stale)))
      "  ")
-    (agent-tree--discord-legend)
+    (agent-tree--discord-legend view)
     (let ((n (cl-count-if (lambda (v) (plist-get v :archived))
                           (hash-table-values agent-tree--meta))))
       (if (> n 0)
@@ -301,13 +306,9 @@ only matches and their ancestors are included."
     (pcase-let* ((`(,roots . ,children) (agent-tree--children-table)))
       (agent-tree--compute-filter roots children)
       (erase-buffer)
-      (insert (propertize "Agent sessions" 'face 'bold) "  " (agent-tree--legend) "\n"
-              (propertize (concat "RET open · o other pane · O here · n new · N new in directory · f fork · F filter\n"
-                                  "R rename · a archive · s show archived · TAB fold · z1-9 depth"
-                                  " · gr refresh · gR re-title · q quit\n"
-                                  "M-j/M-k move down/up · M-h/M-l out of/into parent · r replant · u undo move · U restore fork parent\n"
-                                  "i send instruction · I stop its turn · t new task on a remote host\n")
-                          'face 'agent-tree-time))
+      (insert (propertize "Agent sessions" 'face 'bold) "  "
+              (agent-tree--legend (agent-tree--view-uids roots children)) "\n"
+              (propertize "? keys\n" 'face 'agent-tree-time))
       (when (and agent-tree-remote-hosts (eq agent-tree-remote-placement 'mixed))
         (dolist (h agent-tree-remote-hosts)
           (insert (agent-tree--remote-status-line (car h)))))

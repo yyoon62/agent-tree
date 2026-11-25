@@ -103,27 +103,28 @@ An inline SVG on graphical displays, else the text stand-in."
                                        (or (plist-get s :thread) "(none yet)"))))
     ""))
 
-(defun agent-tree--discord-legend ()
-  "Legend fragment counting sessions in Discord mode, or \"\"."
-  (let* ((live (append
-                (seq-keep (lambda (e) (agent-tree--discord-session (cdr e))) agent-tree--live)
-                (let (remote)
-                  (maphash (lambda (_u v)
-                             (let ((host (plist-get v :host)) (d (plist-get v :remote-discord)))
-                               (when (and host d (agent-tree--remote-configured-p host)
-                                          (not (agent-tree--remote-stale-p host)))
-                                 (push (list :waiting (alist-get 'waiting d)) remote))))
-                           agent-tree--meta)
-                  remote)))
-         (waiting (seq-count (lambda (s) (plist-get s :waiting)) live)))
-    (if (null live)
-        ""
-      (concat "   " (agent-tree--discord-icon 'on)
-              (format " on Discord %d" (length live))
-              (if (> waiting 0)
-                  (concat "  " (agent-tree--discord-icon 'waiting)
-                          (format " waiting on you %d" waiting))
-                "")))))
+(defun agent-tree--discord-legend (view)
+  "Legend fragment counting the sessions of VIEW in Discord mode, or \"\".
+VIEW is a hash of uids."
+  (let (live)
+    (maphash
+     (lambda (u _v)
+       (if-let* ((buf (cdr (assoc u agent-tree--live))))
+           (when-let* ((s (agent-tree--discord-session buf))) (push s live))
+         (let ((host (agent-tree--get u :host)) (d (agent-tree--get u :remote-discord)))
+           (when (and host d (agent-tree--remote-configured-p host)
+                      (not (agent-tree--remote-stale-p host)))
+             (push (list :waiting (alist-get 'waiting d)) live)))))
+     view)
+    (let ((waiting (seq-count (lambda (s) (plist-get s :waiting)) live)))
+      (if (null live)
+          ""
+        (concat "   " (agent-tree--discord-icon 'on)
+                (format " on Discord %d" (length live))
+                (if (> waiting 0)
+                    (concat "  " (agent-tree--discord-icon 'waiting)
+                            (format " waiting on you %d" waiting))
+                  ""))))))
 
 (defun agent-tree--discord-watch-start ()
   "Refresh the tree whenever a session enters/leaves Discord mode."
