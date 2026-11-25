@@ -161,4 +161,63 @@
     (run-snapshot)
     (check "no Emacs is ever contacted (not even an emacsclient on PATH)" (not (file-exists-p marker)))))
 
+;; ---- OpenCode's SQLite database -------------------------------------------------
+;; A fake database with the columns the script reads, in OpenCode 2.x's layout.
+(message "OpenCode sessions:")
+(let* ((h4 (expand-file-name "oc-home" agent-tree-test-tmp))
+       (db (expand-file-name ".local/share/opencode/opencode.db" h4))
+       (ms (lambda (secs-ago) (truncate (* 1000 (- now secs-ago))))))
+  (make-directory (file-name-directory db) t)
+  (make-directory (expand-file-name ".claude/projects" h4) t)
+  (let ((sql (concat
+              "CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text, parent_id text,"
+              " fork_session_id text, directory text, title text, time_created integer,"
+              " time_updated integer, time_busy integer, time_idle integer, time_archived integer);"
+              "CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text,"
+              " seq integer, data text);"
+              "CREATE TABLE session_part (message_id text, session_id text, ordinal integer,"
+              " type text, data text);"
+              ;; idle, with a fork; busy; a subagent child; archived; old; never used
+              (format "INSERT INTO session_v2 VALUES ('ses_a','p',NULL,NULL,'/srv/app','Fix parser',%d,%d,%d,%d,NULL);"
+                      (funcall ms 600) (funcall ms 60) (funcall ms 120) (funcall ms 60))
+              (format "INSERT INTO session_v2 VALUES ('ses_b','p',NULL,'ses_a','/srv/app','Try other fix',%d,%d,%d,%d,NULL);"
+                      (funcall ms 300) (funcall ms 10) (funcall ms 10) (funcall ms 200))
+              (format "INSERT INTO session_v2 VALUES ('ses_child','p','ses_a',NULL,'/srv/app','subagent',%d,%d,NULL,NULL,NULL);"
+                      (funcall ms 100) (funcall ms 50))
+              (format "INSERT INTO session_v2 VALUES ('ses_arch','p',NULL,NULL,'/srv','Archived',%d,%d,NULL,NULL,%d);"
+                      (funcall ms 100) (funcall ms 50) (funcall ms 40))
+              (format "INSERT INTO session_v2 VALUES ('ses_old','p',NULL,NULL,'/srv','Old',%d,%d,NULL,NULL,NULL);"
+                      (funcall ms (* 30 86400)) (funcall ms (* 30 86400)))
+              (format "INSERT INTO session_v2 VALUES ('ses_empty','p',NULL,NULL,'/srv',NULL,%d,%d,NULL,NULL,NULL);"
+                      (funcall ms 100) (funcall ms 100))
+              "INSERT INTO session_message VALUES ('m1','ses_a','user',1,'{\"text\":\"The parser drops comments\"}');"
+              "INSERT INTO session_message VALUES ('m2','ses_a','assistant',2,'{\"finish\":\"stop\"}');"
+              "INSERT INTO session_message VALUES ('m3','ses_a','user',3,'{\"text\":\"now add a test\"}');"
+              "INSERT INTO session_message VALUES ('m4','ses_a','assistant',4,'{\"finish\":\"stop\"}');"
+              "INSERT INTO session_part VALUES ('m4','ses_a',0,'reasoning','{\"type\":\"reasoning\",\"text\":\"thinking\"}');"
+              "INSERT INTO session_part VALUES ('m4','ses_a',1,'text','{\"type\":\"text\",\"text\":\"Added test_comments. Should I also cover nested ones?\"}');")))
+    (call-process "python3" nil nil nil "-c"
+                  "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit()"
+                  db sql))
+  (let* ((home h4) (data (run-snapshot "--days" "3"))
+         (a (by-sid data "ses_a")) (b (by-sid data "ses_b")))
+    (check "an OpenCode session is listed, tagged with its agent"
+           (and a (equal (alist-get 'agent a) "opencode")))
+    (check "title, directory and prompts come from the database"
+           (and (equal (alist-get 'title a) "Fix parser") (equal (alist-get 'cwd a) "/srv/app")
+                (equal (alist-get 'first_prompt a) "The parser drops comments")
+                (equal (alist-get 'last_prompt a) "now add a test")))
+    (check "the last text is the assistant's text, not its reasoning"
+           (equal (alist-get 'last_text a) "Added test_comments. Should I also cover nested ones?"))
+    (check "an idle session is not alive" (not (alist-get 'alive a)))
+    (check "a session busy since it was last idle is alive and busy"
+           (and b (alist-get 'alive b) (equal (alist-get 'status b) "busy")))
+    (check "a fork knows its parent" (equal (alist-get 'fork_parent b) "ses_a"))
+    (check "subagent, archived, old and never-used sessions are left out"
+           (not (or (by-sid data "ses_child") (by-sid data "ses_arch")
+                    (by-sid data "ses_old") (by-sid data "ses_empty"))))))
+(message "no OpenCode installed:")
+(let* ((home (expand-file-name "emacs-home" agent-tree-test-tmp)) (data (run-snapshot)))
+  (check "the snapshot still works without an OpenCode database" (and (listp data) (assq 'sessions data))))
+
 (message "FAILS: %d" fails)
