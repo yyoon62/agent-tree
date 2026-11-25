@@ -24,8 +24,8 @@ SESSION                                     AGE  SUMMARY
 
 ## Requirements
 
-- Emacs with [agent-shell](https://github.com/xenodium/agent-shell) running a Claude agent.
-- Claude Code's session files in `~/.claude/projects/` (fork lineage and last-message backfill read them).
+- Emacs with [agent-shell](https://github.com/xenodium/agent-shell) running Claude Code, [OpenCode](https://opencode.ai), or both (see "Agents").
+- For Claude sessions, Claude Code's session files in `~/.claude/projects/` (fork lineage and last-message backfill read them).
 - Python 3 and `ANTHROPIC_API_KEY` visible to Emacs, for titles, status and summaries (optional: without them simpler heuristics are used).
 - [evil](https://github.com/emacs-evil/evil) is optional; the keys below are vim-style.
 
@@ -39,14 +39,14 @@ Load `agent-tree.el` and run `M-x agent-tree` (currently also bound to `C-c v t`
 | `RET` | open the session (resume a closed one) |
 | `o` / `O` | open in the other pane / here |
 | `h` / `l`, `TAB`, `za` `zo` `zc` `zM` `zR`, `z1`..`z9` | folding |
-| `n` / `N` | new empty session here / in a directory you pick |
+| `n` / `N` | new empty session here / in a directory (and with an agent) you pick |
 | `f` | fork (keeps the whole conversation) |
 | `R` | rename (yours, never auto-changed) |
 | `E` | set the emoji |
 | `a` / `s` | archive / show archived |
-| `F` | filter: `s` status, `t` text, `d` directory, `a` active within, `c` clear |
+| `F` | filter: `s` status, `t` text, `d` directory, `g` agent, `a` active within, `c` clear |
 | `i` / `I` | send an instruction to the session (queued if it's busy) / stop its current turn, without opening it (any session open here, local or remote) |
-| `t` | new session whose agent runs on a remote host, in a directory there |
+| `t` | new session whose agent runs on a remote host, in a directory there (asks which agent if you have several) |
 | `M-j` `M-k` | move down / up among siblings (with its forks) |
 | `M-h` / `M-l` | out of its parent / into the sibling above |
 | `r` (or `P`) | replant anywhere, picked from a list |
@@ -56,6 +56,19 @@ Load `agent-tree.el` and run `M-x agent-tree` (currently also bound to `C-c v t`
 | `q` | quit the panel |
 
 Titles rank by who set them (you > the agent > the model > the first-prompt guess); the model names a session once, and only `gR` renames it again. Everything is saved to `agent-tree-file` (default `~/.emacs.d/agent/tree.eld`).
+
+## Agents (Claude Code, OpenCode, …)
+
+Each session remembers which agent runs it (agent-shell's identifier, e.g. `claude-code` or `opencode`), so it is always resumed with that agent: a session id means nothing to another one. Sessions saved before this was tracked count as Claude.
+
+```elisp
+(setopt agent-tree-agents '(claude-code opencode))   ; the first is the default
+```
+
+- `n` starts the first agent in `agent-tree-agents`; `N` and `t` ask which one when there are several. A fork (`f`) keeps its parent's agent. With `agent-tree-agents` nil, new sessions start however agent-shell would (`agent-shell-preferred-agent-config`).
+- Rows of an agent listed in `agent-tree-agent-tags` get a short tag (`oc` for OpenCode); `F g` filters by agent.
+- Status, titles and summaries come from agent-shell's events, which are the same for every agent. Only the Claude transcript readers (fork lineage of forks made outside the tree, last-message backfill) are Claude-only; other agents' forks are recorded when they are made.
+- On a remote host the snapshot lists OpenCode's sessions too, from its SQLite database (`~/.local/share/opencode/opencode.db`, opened read-only). OpenCode has no per-process session files, so a session counts as open there only while it is in a turn.
 
 ## Remote hosts (e.g. a Raspberry Pi)
 
@@ -71,13 +84,13 @@ Agents can run on another machine (e.g. an always-on Raspberry Pi) while you wor
 
 - *Running.* A remote session's agent is started as `ssh HOST PATH=… claude-agent-acp`. Only ACP messages cross the network; files are read and edited on the host by the agent's own tools (agent-shell's client-side file access is off for these buffers, as are its transcripts and `@` file completion). The buffer sits in an empty placeholder directory, `agent-tree-remote-mirror-dir`/HOST/remote/path/, which agent-shell's path resolver turns back into the host's path.
 - *Connection drops.* The agent exits with the ssh connection, so a turn in progress stops. The session is saved on the host: `RET` resumes it by its session id and replays the history (`agent-tree-remote-restore`).
-- *Looking.* While the tree is visible (every `agent-tree-remote-interval`, 30 s) it runs `agent-tree-snapshot.py` on the host over `ssh`. The script is sent on stdin, so nothing is installed for it; it reads `~/.claude`, the ask-human state files and tmux there. The call is an asynchronous subprocess with a hard timeout (`agent-tree-remote-timeout`) on a shared connection, never TRAMP: it can't block Emacs, and later checks take a fraction of a second.
+- *Looking.* While the tree is visible (every `agent-tree-remote-interval`, 30 s) it runs `agent-tree-snapshot.py` on the host over `ssh`. The script is sent on stdin, so nothing is installed for it; it reads `~/.claude`, OpenCode's database, the ask-human state files and tmux there. The call is an asynchronous subprocess with a hard timeout (`agent-tree-remote-timeout`) on a shared connection, never TRAMP: it can't block Emacs, and later checks take a fraction of a second.
 
 **What you see.** Remote rows are tagged (`pi`) in their own section under the local ones (`agent-tree-remote-placement` = `mixed` mixes them in). A session open here is one row: status, title and summary come from its buffer, like a local session; Discord state comes from the host. `RET` on a session not open here resumes it here (asking first if another process on the host has it open; one in tmux there attaches to its pane instead). An unreachable host's rows turn gray with a `?` and the section header says why (`agent-tree-remote-unreachable` = `hide` removes them); nothing hangs. Rename, archive, move and filter work on remote rows and survive the next sync; `i`, `I`, `f`, `gR` and `x` need the session open here.
 
 **Setup.**
-1. On the host: the agent installed and logged in (e.g. `claude-agent-acp` and Claude Code), `python3`, and `ssh` key login from this machine. Nothing else; no Emacs needed there.
-2. Here: `(setopt agent-tree-remote-hosts '(("pi" :ssh "pi")))`. If the agent isn't on a non-interactive shell's PATH there, set `agent-tree-remote-agent-env` (default puts `~/.local/node/bin` and `~/.local/bin` first), or `:env` per host.
+1. On the host: the agent installed and logged in (e.g. `claude-agent-acp` and Claude Code, and/or `opencode`), `python3`, and `ssh` key login from this machine. Nothing else; no Emacs needed there.
+2. Here: `(setopt agent-tree-remote-hosts '(("pi" :ssh "pi")))`. If the agent isn't on a non-interactive shell's PATH there, set `agent-tree-remote-agent-env` (default puts `~/.local/node/bin`, `~/.local/bin` and `~/.opencode/bin` first), or `:env` per host.
 
 **Tested** with fake `ssh` programs and a fake agent-shell (paths, buffer settings, one row per session, `RET`/`t`/`i`/`I`, dropped connections), with the real agent-shell (its agent is started through ssh), and against a real Pi: a new session ran there, the connection was cut, and `RET` resumed it with its history and context.
 

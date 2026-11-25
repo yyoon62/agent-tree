@@ -23,8 +23,8 @@
 ;;   RET          open the session at point (beside a panel tree, over a full one)
 ;;   o / O        open it in the other pane / here (replacing the tree)
 ;;   R            rename session              E   change emoji
-;;   n / N        new session (new topic) here / in a directory you pick
-;;   F            filter by status / text / directory / recent activity
+;;   n / N        new session (new topic) here / in a directory (and agent) you pick
+;;   F            filter by status / text / directory / agent / recent activity
 ;;   i / I        send an instruction (queued if busy) / stop its current turn
 ;;   t            new session whose agent runs on a remote host (e.g. the Pi)
 ;;   a            archive / unarchive         s   show / hide archived
