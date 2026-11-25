@@ -1,0 +1,41 @@
+;;; test-restart-2.el: second run, fresh Emacs: everything is still there and RET resumes it. -*- lexical-binding: t; -*-
+;; Run through test/run.sh (it loads test/helper.el first).
+
+(load (expand-file-name "restart-common.el" (file-name-directory (or load-file-name buffer-file-name))) nil t)
+(defun agent-shell--start (&rest args)    ; real agent-shell: new buffer, default name, session id arrives later
+  (let ((b (mk "Claude Agent @ young" nil))) (puthash b (plist-get args :session-id) fake-sids) b))
+(advice-add 'agent-shell--start :around #'agent-tree--record-fork)
+(defvar resume-dir nil)
+(defun agent-shell-resume-session (sid) (setq resume-dir default-directory) (agent-shell--start :session-id sid :new-session t))
+(message "SESSION 2 (fresh Emacs, no session buffers yet):")
+(agent-tree)
+(message "%s" (with-current-buffer agent-tree-buffer-name (buffer-string)))
+(defun row (title) (with-current-buffer agent-tree-buffer-name (goto-char (point-min)) (let (f) (while (and (not f) (not (eobp))) (if (equal (agent-tree--get (agent-tree--uid-at-point) :title) title) (setq f (buffer-substring (line-beginning-position) (line-end-position))) (forward-line 1))) f)))
+(check "user-named session survived" (row "Wedding planning"))
+(check "auto-titled session survived" (row "Fix the failing login…"))
+(check "fork still nested under its parent" (string-prefix-p "  " (or (row "write regression tests") "")))
+(check "shown as closed (·)" (string-match-p "·" (or (row "Wedding planning") "")))
+(check "archived session still hidden" (not (row "old experiment")))
+(check "summary/snippet kept" (string-match-p "Which approach" (or (row "Fix the failing login…") "")))
+(let ((n (hash-table-count agent-tree--meta)))
+  (message "-- resume 'Fix the failing login' with RET:")
+  (with-current-buffer agent-tree-buffer-name
+    (goto-char (point-min)) (search-forward "Fix the failing")
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))) (agent-tree-open)))
+  (agent-tree--sync)
+  (let ((rb (seq-find (lambda (b) (equal (gethash b fake-sids) "s-auth")) (agent-shell-buffers))))
+    (check "resumed buffer tied to its old node (no duplicate)" (= n (hash-table-count agent-tree--meta)))
+    (check "resumed buffer got its remembered name back" (equal (buffer-name rb) "agent: Fix the failing login…"))
+    (check "resumed from the session's own directory" (equal resume-dir (file-name-as-directory (expand-file-name (file-name-as-directory (expand-file-name "rs-proj" agent-tree-test-tmp))))))
+    (check "fork still under it" (equal (agent-tree--get (agent-tree--find-uid-by-session "s-fork") :parent)
+                                        (buffer-local-value 'agent-tree--uid rb))))
+  (message "-- resume 'Wedding planning' some other way (agent-shell's own picker):")
+  (let ((b (mk "Claude Agent @ young<7>" nil)))     ; registered before its session id is known
+    (agent-tree--sync)
+    (puthash b "s-wed" fake-sids)                    ; session id arrives
+    (agent-tree--sync)
+    (check "merged into existing node (no duplicate)" (= n (hash-table-count agent-tree--meta)))
+    (check "user-chosen name restored verbatim" (equal (buffer-name b) "Wedding planning"))))
+(agent-tree-refresh)
+(message "%s" (with-current-buffer agent-tree-buffer-name (buffer-string)))
+(message "FAILS: %d" fails)

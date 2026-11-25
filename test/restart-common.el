@@ -1,0 +1,18 @@
+;;; restart-common.el --- shared stubs for the two restart tests -*- lexical-binding: t; -*-
+
+(setq agent-tree-file (expand-file-name "restart.eld" agent-tree-test-tmp))
+(agent-tree-test-load)
+(setq agent-tree-llm-enabled nil agent-tree-show-archived nil)
+(define-derived-mode agent-shell-mode fundamental-mode "AS")
+(defvar fake-sids (make-hash-table :test 'equal))
+(defun agent-shell-session-id (&key shell-buffer) (gethash shell-buffer fake-sids))
+(defun agent-shell-last-activity-time (&key shell-buffer) nil)
+(defun agent-shell-buffers () (seq-filter (lambda (b) (with-current-buffer b (derived-mode-p 'agent-shell-mode))) (buffer-list)))
+(defun agent-shell-subscribe-to (&rest _) t)
+(defun shell-maker-busy () nil)
+(defun shell-maker-set-buffer-name (b n) (with-current-buffer b (rename-buffer n t)))
+(defun agent-shell--display-buffer (b) (select-window (display-buffer b '(display-buffer-same-window))))
+(defun mk (name sid) (let ((b (generate-new-buffer name))) (with-current-buffer b (agent-shell-mode)) (when sid (puthash b sid fake-sids)) b))
+(defun ev (buf e &rest data) (agent-tree--on-event buf (list (cons :event e) (cons :data data))))
+(defvar fails 0)
+(defmacro check (desc form) `(if ,form (message "  ok   %s" ,desc) (cl-incf fails) (message "  FAIL %s" ,desc)))
