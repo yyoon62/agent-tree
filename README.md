@@ -2,7 +2,7 @@
 
 A tree view of your [agent-shell](https://github.com/xenodium/agent-shell) sessions for Emacs. Every session is listed under the one it was forked from, with a status, its age and a one-line summary of where it stands, so you can run many agent topics at once and still find your way around.
 
-**Status: private, work in progress.** This is the code as developed in `~/.emacs.d/config`, imported unchanged. Not yet packaged for others: it still binds `C-c v t` itself, the Discord section is bundled in the main file, the model calls are on by default, and no license is chosen. See "Before sharing" below.
+**Status: private, work in progress.** The code as developed in `~/.emacs.d/config`, now split into modules. Not yet packaged for others: it still binds `C-c v t` itself, the Discord module is always loaded, the model calls are on by default, and no license is chosen. See "Before sharing" below.
 
 ## What you get
 
@@ -58,6 +58,23 @@ Titles rank by who set them (you > the agent > the model > the first-prompt gues
 
 After each finished turn, one small Claude Haiku call receives the first prompt (up to 400 characters), the last prompt (600), the end of the agent's last message (700) and the current title. Set `agent-tree-llm-enabled` to nil to turn that off.
 
+## Layout
+
+| File | What's in it |
+|---|---|
+| `agent-tree.el` | entry point: loads the modules, the major mode and key map, the `agent-tree` command |
+| `agent-tree-core.el` | options, faces, the saved store, the tree structure |
+| `agent-tree-status.el` | per-session status and live refresh |
+| `agent-tree-titles.el` | titles: who set them, buffer names |
+| `agent-tree-llm.el` | the model calls (titles, status, emoji, summaries) |
+| `agent-tree-events.el` | agent-shell events, syncing live buffers, recording forks |
+| `agent-tree-discord.el` | Discord-mode (ask-human) badge and legend |
+| `agent-tree-render.el` | rows, columns, legend, filter, refresh |
+| `agent-tree-commands.el`, `agent-tree-moves.el` | the commands; org-style moving, new sessions |
+| `agent-tree-classify.py` | the helper script that calls Haiku |
+
+Loading `agent-tree.el` alone is enough: it finds its modules next to itself, and loading it again re-reads them all. `tools/split-modules.py` is what cut the original single file into these modules. It is kept so a branch written against the single-file version can be converted instead of ported by hand.
+
 ## Tests
 
 ```
@@ -72,6 +89,5 @@ Tests simulate agent-shell with stubs and write only to a scratch directory, nev
 - Take the global key binding out of the package.
 - Move the Discord section (needs the author's private `ask-human` setup) into an optional file.
 - Default the model calls to off, or make opting in very visible.
-- Split `agent-tree.el` (about 1,900 lines) into modules.
 - It uses a few private agent-shell functions (`agent-shell--start` and friends); an agent-shell update can break it.
 - Choose a license (agent-shell is GPL-3).

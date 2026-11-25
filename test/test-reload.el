@@ -10,4 +10,8 @@
 (agent-tree-test-load)                  ; what M-: (load-file ...) does
 (check "changed option defaults are refreshed" (and (eq agent-tree-panel-side 'below) (= agent-tree-title-max 24)))
 (check "changed face definitions are refreshed" (eq (face-attribute 'agent-tree-time :inherit) 'shadow))
+(message "reloading re-reads the modules too:")
+(fset 'agent-tree--time-of (lambda (_) 'stale))   ; as if an older module version were loaded
+(agent-tree-test-load)
+(check "a re-load restores module code that changed" (equal (agent-tree--time-of "no-such-session") 0))
 (message "FAILS: %d" fails)
