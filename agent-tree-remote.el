@@ -4,6 +4,7 @@
 
 ;;; Code:
 
+(require 'map)
 (require 'agent-tree-core)
 (require 'agent-tree-status)
 (require 'agent-tree-titles)
@@ -15,8 +16,19 @@
 (declare-function agent-tree "agent-tree")
 (declare-function agent-tree--require-uid "agent-tree-commands")
 (declare-function agent-tree--uid-at-point "agent-tree-render")
-(declare-function agent-tree-host-send-to-buffer "agent-tree-host")
 (declare-function agent-shell-interrupt "agent-shell")
+(declare-function agent-shell--start "agent-shell")
+(declare-function agent-shell--auto-preferred-config "agent-shell")
+(declare-function agent-shell-anthropic-make-claude-code-config "agent-shell-anthropic")
+(declare-function agent-shell-insert "agent-shell")
+(declare-function agent-shell-prompt-queue "agent-shell")
+(declare-function shell-maker-busy "shell-maker")
+(defvar agent-shell-command-prefix)
+(defvar agent-shell-path-resolver-function)
+(defvar agent-shell-text-file-capabilities)
+(defvar agent-shell-transcript-file-path-function)
+(defvar agent-shell-session-restore-verbosity)
+(defvar agent-shell-file-completion-enabled)
 (defvar agent-tree--live)
 (declare-function agent-tree--hidden-p "agent-tree-render")
 (declare-function agent-tree--prepare-window "agent-tree-commands")
@@ -28,14 +40,24 @@
 ;;;; Remote hosts (e.g. a Raspberry Pi) --------------------------------------
 ;;
 ;; Sessions that run on another machine show up in the tree beside the local
-;; ones.  The remote machine owns its sessions (so they keep running when this
-;; Mac sleeps); this Emacs only looks.  While the tree is visible, every
-;; `agent-tree-remote-interval' seconds it runs agent-tree-snapshot.py on the
-;; host over ssh (the script travels on stdin: nothing is installed there) and
-;; turns the JSON it prints into rows.  The ssh is an asynchronous subprocess
-;; with a hard timeout, never TRAMP, so an unreachable host cannot hang a
-;; redraw: its rows just go gray.  RET attaches to the session's tmux pane, or
-;; resumes a closed one.  With `agent-tree-remote-hosts' nil none of this runs.
+;; ones.  Everything agent-related lives on that machine: the ACP agent, its
+;; tools, MCP servers and the saved sessions.  This Emacs only hosts the
+;; agent-shell buffer: the agent is started as `ssh HOST claude-agent-acp' (via
+;; a buffer-local `agent-shell-command-prefix'), so only ACP messages cross the
+;; network and files are read and edited on the host by the agent's own tools.
+;; If the connection drops, the turn stops; RET resumes the session by its id.
+;;
+;; Such a buffer sits in a local placeholder directory that mirrors the remote
+;; one (`agent-tree-remote-mirror-dir'/HOST/remote/path/); the path resolver
+;; turns it back into the remote path for the agent.  agent-shell's own file
+;; features (client-side file access, transcripts, @ completion) are off there.
+;;
+;; While the tree is visible, every `agent-tree-remote-interval' seconds it
+;; runs agent-tree-snapshot.py on the host over ssh (the script travels on
+;; stdin: nothing is installed there) and turns the JSON it prints into rows.
+;; That ssh is an asynchronous subprocess with a hard timeout, never TRAMP, so
+;; an unreachable host cannot hang a redraw: its rows just go gray.  With
+;; `agent-tree-remote-hosts' nil none of this runs.
 
 (declare-function eat-make "eat")
 (declare-function make-term "term")
@@ -46,8 +68,8 @@
 Each element is (NAME . PLIST).  NAME labels the host (it is also the tag
 on its rows).  PLIST may hold :ssh (the ssh destination, default NAME),
 :tag (a shorter label), :days (closed sessions touched this recently are
-listed, default `agent-tree-remote-days') and :claude (how to run claude
-there, default `agent-tree-remote-claude-command').  For example:
+listed, default `agent-tree-remote-days') and :env (assignments put before
+the agent command there, default `agent-tree-remote-agent-env').  For example:
 
   (setopt agent-tree-remote-hosts \='((\"pi\" :ssh \"pi\")))
 
@@ -106,17 +128,26 @@ the first call takes seconds, later ones a fraction of a second."
   :type '(repeat string)
   :group 'agent-tree)
 
-(defcustom agent-tree-remote-emacsclient "$HOME/.local/bin/emacsclient"
-  "How to run emacsclient on a remote host, to reach the Emacs that hosts its
-sessions (non-interactive ssh may not have it on PATH).  A host's :emacsclient
-in `agent-tree-remote-hosts' overrides it."
-  :type 'string
+(defcustom agent-tree-remote-agent-env
+  '("PATH=$HOME/.local/node/bin:$HOME/.local/bin:$PATH")
+  "Variable assignments put before the agent command on a remote host.
+A non-interactive ssh shell may not have the agent (or node) on PATH.  A
+host's :env in `agent-tree-remote-hosts' overrides it."
+  :type '(repeat string)
   :group 'agent-tree)
 
-(defcustom agent-tree-remote-claude-command "$HOME/.local/bin/claude"
-  "How to run claude on a remote host to resume a closed session.
-ssh runs a non-interactive shell there, which may not have claude on PATH."
-  :type 'string
+(defcustom agent-tree-remote-mirror-dir (locate-user-emacs-file "agent/remote/")
+  "Local directory holding placeholder directories for remote sessions.
+A remote session's buffer sits in DIR/HOST/its/remote/path/, which tells
+agent-tree (and agent-shell, through the path resolver) where it really runs.
+Nothing but those empty directories is written here."
+  :type 'directory
+  :group 'agent-tree)
+
+(defcustom agent-tree-remote-restore 'full
+  "How much of a remote session's history to show when RET resumes it.
+The value of `agent-shell-session-restore-verbosity' for remote buffers."
+  :type '(choice (const full) (const first-last) (const last) (const minimal))
   :group 'agent-tree)
 
 (defcustom agent-tree-snapshot-script
@@ -174,13 +205,9 @@ terminal buffer called NAME and returns the buffer."
 
 (defun agent-tree--remote-derive-status (s)
   "Status symbol for snapshot session S (an alist)."
-  (let ((text (alist-get 'last_text s))
-        (emacs-status (alist-get 'status (alist-get 'emacs s))))
+  (let ((text (alist-get 'last_text s)))
     (cond ((not (alist-get 'alive s)) 'closed)
           ((alist-get 'waiting (alist-get 'discord s)) 'needs-input)
-          ;; The host's own agent-tree knows the real agent-shell status.
-          ((member emacs-status '("working" "needs-input" "done" "error" "idle"))
-           (intern emacs-status))
           ((equal (alist-get 'status s) "busy") 'working)
           ((and text (eq (agent-tree--classify-tail text) 'needs-input)) 'needs-input)
           (text 'done)
@@ -195,10 +222,8 @@ terminal buffer called NAME and returns the buffer."
 (defun agent-tree--remote-update-node (uid s now)
   "Copy what snapshot session S says into tree node UID."
   (let* ((first (alist-get 'first_prompt s))
-         (emacs (alist-get 'emacs s))
          (text (or (alist-get 'last_text s) (alist-get 'last_prompt s) ""))
-         (title (or (alist-get 'title emacs)
-                    (alist-get 'title s)
+         (title (or (alist-get 'title s)
                     (and first (agent-tree--title-from-prompt first nil)))))
     (agent-tree--put uid :cwd (alist-get 'cwd s))
     (agent-tree--put uid :activity (alist-get 'activity s))
@@ -208,37 +233,63 @@ terminal buffer called NAME and returns the buffer."
     (agent-tree--put uid :remote-discord (alist-get 'discord s))
     (agent-tree--put uid :remote-tmux (alist-get 'tmux s))
     (agent-tree--put uid :remote-seen now)
-    ;; Hosted: running in the host's Emacs, so instructions can be relayed to it.
-    (agent-tree--put uid :remote-hosted (and emacs t))
-    (agent-tree--put uid :summary (alist-get 'summary emacs))
     (agent-tree--put uid :snippet
                      (truncate-string-to-width (agent-tree--snippet-from-tail text) 200))
     (when (and title (not (eq (agent-tree--title-source uid) 'user)))
       (agent-tree--put uid :title (agent-tree--shorten title agent-tree-remote-title-max))
       (agent-tree--put uid :title-source 'agent))
     (unless (agent-tree--get uid :emoji-fixed)
-      (agent-tree--put uid :emoji (or (alist-get 'emoji emacs) (agent-tree--emoji-for uid))))))
+      (agent-tree--put uid :emoji (agent-tree--emoji-for uid)))))
+
+(defun agent-tree--remote-held-uids ()
+  "Alist (SESSION-ID . UID) of the sessions open in a buffer here."
+  (let (held)
+    (dolist (buf (agent-tree--shell-buffers))
+      (when-let* ((sid (agent-tree--session-id buf)))
+        (push (cons sid (agent-tree--ensure-uid buf)) held)))
+    held))
+
+(defun agent-tree--remote-node-uid (name sid held)
+  "The node for session SID on host NAME: the one a buffer here holds (from
+HELD), else the one already tracking SID, else a new remote uid."
+  (or (cdr (assoc sid held))
+      (let ((known (agent-tree--find-uid-by-session sid)))
+        (and known (equal (agent-tree--get known :host) name) known))
+      (agent-tree--remote-uid name sid)))
 
 (defun agent-tree--remote-apply (name data)
-  "Turn snapshot DATA (parsed JSON) from host NAME into tree nodes."
+  "Turn snapshot DATA (parsed JSON) from host NAME into tree nodes.
+A session open in a buffer here keeps that buffer's node: the buffer knows
+its status and summary, so only the host-side facts (Discord) are copied."
   (agent-tree--load)
-  (let ((sessions (alist-get 'sessions data))
-        (seen (make-hash-table :test 'equal))
-        (now (float-time)))
+  (let* ((sessions (alist-get 'sessions data))
+         (held (agent-tree--remote-held-uids))
+         (held-uids (mapcar #'cdr held))
+         (uids (make-hash-table :test 'equal))
+         (seen (make-hash-table :test 'equal))
+         (now (float-time)))
+    (agent-tree--remote-set name :home (alist-get 'home data))
     (dolist (s sessions)
-      (let ((uid (agent-tree--remote-uid name (alist-get 'sid s))))
+      (let* ((sid (alist-get 'sid s))
+             (uid (agent-tree--remote-node-uid name sid held)))
+        (puthash sid uid uids)
         (puthash uid t seen)
-        (unless (gethash uid agent-tree--meta)
-          (puthash uid (list :created (or (alist-get 'started s) (alist-get 'activity s) now)
-                             :lineage-known t :host name
-                             :session-id (alist-get 'sid s))
-                   agent-tree--meta))
-        (agent-tree--remote-update-node uid s now)))
+        (cond
+         ((member uid held-uids)
+          (agent-tree--put uid :host name)
+          (agent-tree--put uid :remote-discord (alist-get 'discord s))
+          (agent-tree--put uid :remote-seen now))
+         (t
+          (unless (gethash uid agent-tree--meta)
+            (puthash uid (list :created (or (alist-get 'started s) (alist-get 'activity s) now)
+                               :lineage-known t :host name :session-id sid)
+                     agent-tree--meta))
+          (agent-tree--remote-update-node uid s now)))))
     ;; Lineage between this host's own sessions; never moves one you placed.
     (dolist (s sessions)
-      (let* ((uid (agent-tree--remote-uid name (alist-get 'sid s)))
+      (let* ((uid (gethash (alist-get 'sid s) uids))
              (fp (alist-get 'fork_parent s))
-             (puid (and fp (agent-tree--remote-uid name fp))))
+             (puid (and fp (or (gethash fp uids) (agent-tree--remote-node-uid name fp held)))))
         (when (and puid (not (equal puid uid)) (gethash puid agent-tree--meta))
           (agent-tree--put uid :fork-parent puid)
           (unless (or (agent-tree--get uid :parent) (agent-tree--get uid :parent-set))
@@ -247,7 +298,8 @@ terminal buffer called NAME and returns the buffer."
     ;; Sessions that have left the snapshot: forget them unless you edited them.
     (let (gone)
       (maphash (lambda (uid v)
-                 (when (and (equal (plist-get v :host) name) (not (gethash uid seen)))
+                 (when (and (equal (plist-get v :host) name) (not (gethash uid seen))
+                            (not (member uid held-uids)))
                    (push uid gone)))
                agent-tree--meta)
       (dolist (uid gone)
@@ -305,9 +357,7 @@ terminal buffer called NAME and returns the buffer."
                      :command (append (list agent-tree-remote-ssh-program)
                                       agent-tree-remote-ssh-options
                                       (list (agent-tree--remote-dest name)
-                                            "python3" "-" "--days" (format "%s" days)
-                                            "--emacsclient"
-                                            (shell-quote-argument (agent-tree--remote-emacsclient name))))
+                                            "python3" "-" "--days" (format "%s" days)))
                      :sentinel
                      (lambda (p _event)
                        (when (memq (process-status p) '(exit signal))
@@ -394,6 +444,119 @@ terminal buffer called NAME and returns the buffer."
     (propertize (format "── %s · %s\n" (agent-tree--remote-tag name) text)
                 'face (if stale 'agent-tree-ghost 'agent-tree-header))))
 
+;; Remote agent-shell buffers ------------------------------------------------
+;;
+;; The buffer is local; its agent runs on the host.  Everything is decided by
+;; the buffer's directory: a placeholder under `agent-tree-remote-mirror-dir'.
+
+(defun agent-tree--remote-mirror-root ()
+  (file-name-as-directory (expand-file-name agent-tree-remote-mirror-dir)))
+
+(defun agent-tree--remote-of-path (path)
+  "If PATH lies under a remote placeholder, return (HOST . REMOTE-PATH)."
+  (when path
+    (let ((root (agent-tree--remote-mirror-root))
+          (path (expand-file-name path)))
+      (when (string-prefix-p root path)
+        (let* ((rest (substring path (length root)))
+               (slash (string-search "/" rest)))
+          (when (and slash (> slash 0))
+            (cons (substring rest 0 slash) (substring rest slash))))))))
+
+(defun agent-tree--remote-resolve (path)
+  "Path resolver for remote buffers: a placeholder path becomes the host's path."
+  (if-let* ((r (agent-tree--remote-of-path path))) (cdr r) path))
+
+(defun agent-tree--remote-buffer-host (buf)
+  "The host whose agent BUF talks to, or nil for a local session."
+  (car (agent-tree--remote-of-path (buffer-local-value 'default-directory buf))))
+
+(defun agent-tree--remote-display-dir (buf)
+  "BUF's directory as the host sees it, or nil for a local session."
+  (cdr (agent-tree--remote-of-path (buffer-local-value 'default-directory buf))))
+
+(defun agent-tree--remote-absolute (name dir)
+  "DIR on host NAME as an absolute path.
+\"~\" and relative paths are taken to be under the host's home."
+  (let ((home (plist-get (gethash name agent-tree--remote-state) :home))
+        (dir (string-trim (or dir ""))))
+    (cond ((string-prefix-p "/" dir) dir)
+          ((null home)
+           (user-error "Give a full path on %s (its home directory isn't known yet)"
+                       (agent-tree--remote-tag name)))
+          ((member dir '("" "~" "~/")) home)
+          ((string-prefix-p "~/" dir) (concat (directory-file-name home) (substring dir 1)))
+          (t (concat (file-name-as-directory home) dir)))))
+
+(defun agent-tree--remote-mirror (name dir)
+  "The local placeholder directory for absolute directory DIR on host NAME."
+  (let ((local (file-name-as-directory
+                (concat (agent-tree--remote-mirror-root) name
+                        (directory-file-name (concat "/" (string-trim-left dir "/")))))))
+    (make-directory local t)
+    local))
+
+(defun agent-tree--remote-agent-prefix (name)
+  "The command prefix that runs an agent on host NAME over ssh."
+  (append (list agent-tree-remote-ssh-program) agent-tree-remote-ssh-options
+          (list (agent-tree--remote-dest name))
+          (or (plist-get (agent-tree--remote-spec name) :env) agent-tree-remote-agent-env)))
+
+(defun agent-tree--remote-shell-setup ()
+  "In an agent-shell buffer in a remote placeholder, run the agent on that host.
+agent-shell's own file features are turned off there: the agent works on the
+host's files with its own tools, and nothing about the session is kept here.
+Called from the config's client maker (see `agent-tree--remote-wrap-config'):
+agent-shell creates the agent's client before its mode hooks run."
+  (when-let* ((host (car (agent-tree--remote-of-path default-directory))))
+    (setq-local agent-shell-command-prefix (agent-tree--remote-agent-prefix host))
+    (setq-local agent-shell-path-resolver-function #'agent-tree--remote-resolve)
+    (setq-local agent-shell-text-file-capabilities nil)
+    (setq-local agent-shell-transcript-file-path-function nil)
+    (setq-local agent-shell-file-completion-enabled nil)
+    (setq-local agent-shell-session-restore-verbosity agent-tree-remote-restore)))
+
+(defun agent-tree--remote-wrap-config (config)
+  "CONFIG, with a client maker that first sets the buffer up for its host.
+The client maker is the first thing agent-shell runs in a new buffer, before
+any request, so the command prefix and capabilities are in place in time.
+A fork copies the config, so it runs on the same host too."
+  (let ((maker (map-elt config :client-maker)))
+    (if (or (null maker) (map-elt config :agent-tree-remote))
+        config
+      (append (list (cons :client-maker
+                          (lambda (buffer)
+                            (with-current-buffer buffer (agent-tree--remote-shell-setup))
+                            (funcall maker buffer)))
+                    (cons :agent-tree-remote t))
+              (seq-remove (lambda (c) (eq (car-safe c) :client-maker)) config)))))
+
+(defun agent-tree--remote-dead-p (buf)
+  "Non-nil if BUF is a remote session whose agent connection has ended."
+  (and (agent-tree--remote-buffer-host buf)
+       (let ((proc (ignore-errors
+                     (map-elt (map-elt (buffer-local-value 'agent-shell--state buf) :client)
+                              :process))))
+         (and (processp proc) (not (process-live-p proc))))))
+
+(defun agent-tree--remote-config ()
+  "The agent-shell config to run on a host: the preferred one, else Claude."
+  (require 'agent-shell nil t)
+  (or (and (fboundp 'agent-shell--auto-preferred-config)
+           (agent-shell--auto-preferred-config))
+      (and (fboundp 'agent-shell-anthropic-make-claude-code-config)
+           (agent-shell-anthropic-make-claude-code-config))
+      (user-error "No agent configured in agent-shell")))
+
+(defun agent-tree--remote-start (name dir &optional session-id)
+  "Open an agent-shell buffer here whose agent runs on host NAME in DIR.
+DIR is an absolute path there.  With SESSION-ID, resume that session."
+  (let ((cwd (agent-tree--remote-mirror name dir))
+        (config (agent-tree--remote-wrap-config (agent-tree--remote-config))))
+    (if session-id
+        (agent-shell--start :config config :cwd cwd :new-session t :session-id session-id)
+      (agent-shell--start :config config :cwd cwd :new-session t :session-strategy 'new))))
+
 ;; Jumping in -----------------------------------------------------------------
 
 (defun agent-tree--remote-make-terminal (name command)
@@ -413,50 +576,49 @@ terminal buffer called NAME and returns the buffer."
 (defun agent-tree--remote-attach-command (tmux)
   "Remote shell command that attaches to the tmux pane described by TMUX."
   (let ((pane (shell-quote-argument (alist-get 'pane tmux))))
-    (format "tmux attach-session -t %s \\; select-window -t %s \\; select-pane -t %s"
+    (format "tmux attach-session -t %s \; select-window -t %s \; select-pane -t %s"
             (shell-quote-argument (concat "=" (alist-get 'session tmux))) pane pane)))
 
-(defun agent-tree--remote-resume-command (name uid)
-  "Remote shell command that resumes the closed session UID on host NAME."
-  (let ((claude (or (plist-get (agent-tree--remote-spec name) :claude)
-                    agent-tree-remote-claude-command))
-        (cwd (agent-tree--get uid :cwd))
-        (sid (agent-tree--get uid :session-id)))
-    (format "%s%s --resume %s"
-            (if cwd (format "cd %s && " (shell-quote-argument cwd)) "")
-            claude (shell-quote-argument sid))))
-
-(defun agent-tree--open-remote (uid where)
-  "Open remote session UID: attach to its tmux pane, or resume it if closed."
+(defun agent-tree--open-remote (uid where &optional dead)
+  "Open remote session UID here.
+A session running in tmux on the host is attached to in a terminal.  Any
+other session is resumed by its id in an agent-shell buffer whose agent runs
+on the host.  DEAD is this session's old buffer whose connection ended; it is
+replaced."
   (let* ((host (agent-tree--get uid :host))
          (tag (agent-tree--remote-tag host))
          (title (agent-tree--get uid :title))
+         (sid (agent-tree--get uid :session-id))
          (tmux (agent-tree--get uid :remote-tmux))
-         (alive (agent-tree--get uid :remote-alive)))
+         (alive (and (not dead) (agent-tree--get uid :remote-alive))))
     (when (agent-tree--remote-stale-p host)
       (user-error "%s is unreachable (%s); can't open its sessions" tag
                   (or (plist-get (gethash host agent-tree--remote-state) :error)
                       "not synced yet")))
-    (let ((remote-command
-           (cond
-            ((and alive (agent-tree--get uid :remote-hosted))
-             (agent-tree--remote-show-command host (agent-tree--get uid :session-id)))
-            ((and alive tmux) (agent-tree--remote-attach-command tmux))
-            ((not alive)
-             (and (y-or-n-p (format "\"%s\" isn't running on %s; resume it there? " title tag))
-                  (agent-tree--remote-resume-command host uid)))
-            (t (user-error "\"%s\" is live on %s but not inside tmux, so there is nothing to attach to"
-                           title tag)))))
-      (when remote-command
-        (agent-tree--prepare-window where)
-        (let ((buf (gethash uid agent-tree--remote-terminals)))
-          (unless (and (buffer-live-p buf) (get-buffer-process buf)
-                       (process-live-p (get-buffer-process buf)))
-            (setq buf (funcall agent-tree-remote-terminal-function
-                               (format "%s: %s" tag title)
-                               (agent-tree--remote-ssh-command host remote-command)))
-            (puthash uid buf agent-tree--remote-terminals))
-          (pop-to-buffer-same-window buf))))))
+    (cond
+     ((and alive tmux)
+      (agent-tree--prepare-window where)
+      (let ((buf (gethash uid agent-tree--remote-terminals)))
+        (unless (and (buffer-live-p buf) (get-buffer-process buf)
+                     (process-live-p (get-buffer-process buf)))
+          (setq buf (funcall agent-tree-remote-terminal-function
+                             (format "%s: %s" tag title)
+                             (agent-tree--remote-ssh-command
+                              host (agent-tree--remote-attach-command tmux))))
+          (puthash uid buf agent-tree--remote-terminals))
+        (pop-to-buffer-same-window buf)))
+     ((not sid) (user-error "\"%s\" has no session id; cannot resume it" title))
+     (t
+      (when (and alive
+                 (not (y-or-n-p (format "\"%s\" is open on %s right now; open it here too (both would add to the same session)? "
+                                        title tag))))
+        (user-error "Cancelled"))
+      (when (buffer-live-p dead)
+        (let ((kill-buffer-query-functions nil)) (kill-buffer dead)))
+      (agent-tree--prepare-window where)
+      (agent-tree--remote-start host (agent-tree--remote-absolute
+                                      host (or (agent-tree--get uid :cwd) "~"))
+                                sid)))))
 
 (defun agent-tree-refresh-now ()
   "Redraw the tree and re-check the remote hosts right away."
@@ -464,90 +626,7 @@ terminal buffer called NAME and returns the buffer."
   (agent-tree--remote-poll t)
   (agent-tree-refresh))
 
-;; Relaying to the host --------------------------------------------------------
-;;
-;; Instructions go to the host's Emacs (see agent-tree-host.el), which runs the
-;; sessions; this Emacs only sends a request over ssh and reads the reply.  So a
-;; task you start keeps running there when this machine sleeps or goes away.
-
-(defun agent-tree--remote-emacsclient (name)
-  (or (plist-get (agent-tree--remote-spec name) :emacsclient) agent-tree-remote-emacsclient))
-
-(defun agent-tree--remote-check-sid (sid)
-  (unless (and (stringp sid) (string-match-p "\\`[A-Za-z0-9-]+\\'" sid))
-    (user-error "Unexpected session id %S" sid))
-  sid)
-
-(defun agent-tree--remote-show-command (name sid)
-  "Remote shell command opening SID's agent-shell in host NAME's Emacs, on a tty."
-  (format "%s -t -e %s" (agent-tree--remote-emacsclient name)
-          (shell-quote-argument (format "(agent-tree-host-show %S)"
-                                        (agent-tree--remote-check-sid sid)))))
-
-(defun agent-tree--remote-call-error (name output code)
-  "A readable reason why a call to host NAME failed."
-  (let ((tag (agent-tree--remote-tag name)))
-    (cond ((string-match-p "can't find socket\\|No socket or alternate editor" output)
-           (format "the Emacs on %s isn't running (no server); its sessions need it" tag))
-          ((string-match-p "agent-tree-host-call" output)
-           (format "agent-tree isn't loaded in %s's Emacs" tag))
-          (t (agent-tree--remote-error-text output code)))))
-
-(defun agent-tree--remote-call-reply (name output code timed-out)
-  "Turn the output of a call to host NAME into a reply alist."
-  (cond (timed-out
-         (list (cons 'ok nil) (cons 'error (format "no answer from %s after %ds"
-                                                   (agent-tree--remote-tag name)
-                                                   agent-tree-remote-timeout))))
-        ((and (eql code 0) (string-match "\"\\([A-Za-z0-9+/=]+\\)\"" output))
-         (or (ignore-errors
-               (json-parse-string (decode-coding-string (base64-decode-string (match-string 1 output)) 'utf-8)
-                                  :object-type 'alist :array-type 'list
-                                  :null-object nil :false-object nil))
-             (list (cons 'ok nil) (cons 'error "unreadable reply"))))
-        (t (list (cons 'ok nil) (cons 'error (agent-tree--remote-call-error name output code))))))
-
-(defun agent-tree--remote-call (name request callback)
-  "Send REQUEST (a plist) to the host API on NAME in the background.
-CALLBACK gets the reply, an alist that always has `ok' (and `error' if not)."
-  (let* ((json (json-serialize request))
-         (b64 (base64-encode-string (if (multibyte-string-p json) (encode-coding-string json 'utf-8) json) t))
-         (remote (format "%s -e %s" (agent-tree--remote-emacsclient name)
-                         (shell-quote-argument (format "(agent-tree-host-call %S)" b64))))
-         (out (generate-new-buffer " *agent-tree-call*" t))
-         (box (list nil))
-         timer proc)
-    (condition-case err
-        (progn
-          (setq proc (make-process
-                      :name (format "agent-tree-call-%s" name) :buffer out :noquery t
-                      :connection-type 'pipe :coding 'utf-8
-                      :command (append (list agent-tree-remote-ssh-program)
-                                       agent-tree-remote-ssh-options
-                                       (list (agent-tree--remote-dest name) remote))
-                      :sentinel
-                      (lambda (p _event)
-                        (when (memq (process-status p) '(exit signal))
-                          (when timer (cancel-timer timer))
-                          (let ((output (with-current-buffer out (buffer-string))))
-                            (kill-buffer out)
-                            (funcall callback (agent-tree--remote-call-reply
-                                               name output (process-exit-status p) (car box))))))))
-          (setq timer (run-at-time agent-tree-remote-timeout nil
-                                   (lambda () (when (process-live-p proc)
-                                                (setcar box t) (kill-process proc)))))
-          (process-send-eof proc))
-      (error (kill-buffer out)
-             (funcall callback (list (cons 'ok nil) (cons 'error (error-message-string err))))))))
-
-(defun agent-tree--remote-reporter (what)
-  "A callback that reports how a request about WHAT went, then re-checks the hosts."
-  (lambda (reply)
-    (if (alist-get 'ok reply)
-        (progn (message "%s%s" what (if (equal (alist-get 'result reply) "queued")
-                                        " (queued: runs after its current turn)" ""))
-               (agent-tree--remote-poll t))
-      (message "agent-tree: %s failed: %s" what (alist-get 'error reply)))))
+;; Checks before acting on a host --------------------------------------------
 
 (defun agent-tree--remote-require-up (name)
   (when (agent-tree--remote-stale-p name)
@@ -597,49 +676,46 @@ CALLBACK gets the reply, an alist that always has `ok' (and `error' if not)."
 
 ;; Commands --------------------------------------------------------------------
 
+(defun agent-tree--send-to-buffer (buf text)
+  "Send TEXT to the session in BUF without displaying it.
+If the agent is in the middle of a turn, TEXT is queued and runs when the
+turn ends (agent-shell's own prompt queue), so nothing is interrupted.
+Return `sent' or `queued'."
+  (when (string-empty-p (string-trim (or text "")))
+    (user-error "Nothing to send"))
+  (with-current-buffer buf
+    (if (shell-maker-busy)
+        (progn (agent-shell-prompt-queue text) 'queued)
+      (agent-shell-insert :text text :submit t :no-focus t :shell-buffer buf)
+      'sent)))
+
+(defun agent-tree--require-open-buffer (uid)
+  "The buffer of session UID, or a user error saying how to open it."
+  (let ((buf (cdr (assoc uid agent-tree--live)))
+        (title (agent-tree--get uid :title)))
+    (unless (buffer-live-p buf)
+      (user-error (if (agent-tree--get uid :host)
+                      "\"%s\" is not open here; RET opens it"
+                    "\"%s\" is not open; RET opens it")
+                  title))
+    buf))
+
 (defun agent-tree-instruct ()
   "Write an instruction for the session at point and send it, without opening it.
-If the agent is busy, it is queued and runs after the current turn.  For a
-session on a remote host it is relayed to the host's Emacs, so it keeps working
-there whatever happens to this machine; a closed remote session is resumed
-there first."
+If the agent is busy, it is queued and runs after the current turn."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (title (agent-tree--get uid :title))
-         (host (agent-tree--get uid :host)))
-    (if (not host)
-        (let ((buf (cdr (assoc uid agent-tree--live))))
-          (unless (buffer-live-p buf) (user-error "\"%s\" isn't open; RET opens it" title))
-          (agent-tree--compose (format "Instruction for \"%s\"" title)
-                               (lambda (text)
-                                 (message (if (eq (agent-tree-host-send-to-buffer buf text) 'queued)
-                                              "Queued for \"%s\" (runs after its current turn)"
-                                            "Sent to \"%s\"")
-                                          title))))
-      (agent-tree--remote-require-up host)
-      (let ((tag (agent-tree--remote-tag host))
-            (sid (agent-tree--remote-check-sid (agent-tree--get uid :session-id))))
-        (cond
-         ((and (agent-tree--get uid :remote-alive) (agent-tree--get uid :remote-hosted))
-          (agent-tree--compose (format "Instruction for \"%s\" on %s" title tag)
-                               (lambda (text)
-                                 (agent-tree--remote-call
-                                  host (list :op "send" :sid sid :text text)
-                                  (agent-tree--remote-reporter (format "Sent to \"%s\" on %s" title tag))))))
-         ((not (agent-tree--get uid :remote-alive))
-          (unless (y-or-n-p (format "\"%s\" isn't running; resume it in %s's Emacs with an instruction? " title tag))
-            (user-error "Cancelled"))
-          (agent-tree--compose (format "Resume \"%s\" on %s with" title tag)
-                               (lambda (text)
-                                 (agent-tree--remote-call
-                                  host (list :op "new" :dir (or (agent-tree--get uid :cwd) "~")
-                                             :resume sid :text text)
-                                  (agent-tree--remote-reporter (format "Resumed \"%s\" on %s" title tag))))))
-         (t (user-error "\"%s\" runs on %s outside its Emacs (e.g. claude in tmux): RET attaches to it"
-                        title tag)))))))
+         (buf (agent-tree--require-open-buffer uid)))
+    (agent-tree--compose (format "Instruction for \"%s\"" title)
+                         (lambda (text)
+                           (message (if (eq (agent-tree--send-to-buffer buf text) 'queued)
+                                        "Queued for \"%s\" (runs after its current turn)"
+                                      "Sent to \"%s\"")
+                                    title)))))
 
 (defun agent-tree-new-task ()
-  "Start a new session on a remote host with a task; it keeps running there.
+  "Open a new agent-shell session whose agent runs on a remote host.
 The host is the one of the session at point, else the only one configured,
 else you pick.  The directory is on that host."
   (interactive)
@@ -652,34 +728,20 @@ else you pick.  The directory is on that host."
                      (caar agent-tree-remote-hosts))))
          (tag (agent-tree--remote-tag host)))
     (agent-tree--remote-require-up host)
-    (let ((dir (read-string (format "Directory on %s: " tag)
-                            (or (and here (agent-tree--get uid :cwd)) "~"))))
-      (agent-tree--compose (format "New task on %s in %s" tag dir)
-                           (lambda (text)
-                             (agent-tree--remote-call
-                              host (list :op "new" :dir dir :text text)
-                              (agent-tree--remote-reporter
-                               (format "Started on %s: %s" tag
-                                       (truncate-string-to-width (car (split-string text "\n")) 40 nil nil "…")))))))))
+    (let ((dir (agent-tree--remote-absolute
+                host (read-string (format "Directory on %s: " tag)
+                                  (or (and here (agent-tree--get uid :cwd)) "~")))))
+      (agent-tree--prepare-window nil)
+      (agent-tree--remote-start host dir))))
 
 (defun agent-tree-interrupt ()
-  "Stop the current turn of the session at point (local or remote)."
+  "Stop the current turn of the session at point."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (title (agent-tree--get uid :title))
-         (host (agent-tree--get uid :host)))
-    (if (not host)
-        (let ((buf (cdr (assoc uid agent-tree--live))))
-          (unless (buffer-live-p buf) (user-error "\"%s\" isn't open" title))
-          (when (y-or-n-p (format "Stop \"%s\"'s current turn? " title))
-            (with-current-buffer buf (agent-shell-interrupt t))))
-      (agent-tree--remote-require-up host)
-      (unless (and (agent-tree--get uid :remote-alive) (agent-tree--get uid :remote-hosted))
-        (user-error "\"%s\" isn't running in %s's Emacs" title (agent-tree--remote-tag host)))
-      (when (y-or-n-p (format "Stop \"%s\"'s current turn on %s? " title (agent-tree--remote-tag host)))
-        (agent-tree--remote-call host (list :op "interrupt"
-                                            :sid (agent-tree--remote-check-sid (agent-tree--get uid :session-id)))
-                                 (agent-tree--remote-reporter (format "Stopped \"%s\"" title)))))))
+         (buf (agent-tree--require-open-buffer uid)))
+    (when (y-or-n-p (format "Stop \"%s\"'s current turn? " title))
+      (with-current-buffer buf (agent-shell-interrupt t)))))
 
 (provide 'agent-tree-remote)
 ;;; agent-tree-remote.el ends here

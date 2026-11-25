@@ -214,8 +214,8 @@ session's last child; reorder it afterwards with M-j / M-k."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (buf (cdr (assoc uid agent-tree--live))))
-    (when (agent-tree--get uid :host)
-      (user-error "Remote sessions take their titles from the host; rename with R to override"))
+    (when (and (agent-tree--get uid :host) (not (buffer-live-p buf)))
+      (user-error "Remote sessions take their titles from the host until you open them here; rename with R to override"))
     (unless (buffer-live-p buf) (user-error "Session buffer is gone"))
     (unless agent-tree-llm-enabled (user-error "`agent-tree-llm-enabled' is nil"))
     (when (and (string-empty-p (buffer-local-value 'agent-tree--tail buf))
@@ -317,7 +317,7 @@ empty answer removes just that one, and `c' clears them all."
   (interactive)
   (let* ((uid (agent-tree--require-uid))
          (buf (cdr (assoc uid agent-tree--live))))
-    (when (agent-tree--get uid :host)
+    (when (and (agent-tree--get uid :host) (not (buffer-live-p buf)))
       (user-error "That session runs on %s and would reappear at the next sync; archive it with `a'"
                   (agent-tree--remote-tag (agent-tree--get uid :host))))
     (cond

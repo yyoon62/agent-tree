@@ -73,11 +73,14 @@ The full timestamp is shown when you hover over it."
 
 (defun agent-tree--status-of (uid)
   "Status symbol of UID: its live status, or `closed' without a buffer.
-A session on a remote host takes its status from the last snapshot."
-  (if (agent-tree--get uid :host)
-      (agent-tree--remote-status uid)
-    (let ((buf (cdr (assoc uid agent-tree--live))))
-      (if buf (or (buffer-local-value 'agent-tree--status buf) 'idle) 'closed))))
+A session on a remote host that isn't open here takes its status from the
+last snapshot; one open here is like a local one (closed once its connection
+has ended)."
+  (let ((buf (cdr (assoc uid agent-tree--live))))
+    (cond ((and (buffer-live-p buf) (agent-tree--remote-dead-p buf)) 'closed)
+          ((buffer-live-p buf) (or (buffer-local-value 'agent-tree--status buf) 'idle))
+          ((agent-tree--get uid :host) (agent-tree--remote-status uid))
+          (t 'closed))))
 
 (defun agent-tree--search-text (uid)
   "The text a text filter is matched against."

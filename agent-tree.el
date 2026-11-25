@@ -26,7 +26,7 @@
 ;;   n / N        new session (new topic) here / in a directory you pick
 ;;   F            filter by status / text / directory / recent activity
 ;;   i / I        send an instruction (queued if busy) / stop its current turn
-;;   t            start a new task on a remote host (it keeps running there)
+;;   t            new session whose agent runs on a remote host (e.g. the Pi)
 ;;   a            archive / unarchive         s   show / hide archived
 ;;   f            fork session at point
 ;;   M-j / M-k    move the session (with its forks) down / up among its siblings
@@ -58,7 +58,7 @@
 ;; A re-load (e.g. `load-file' on this file) must re-read the modules too,
 ;; otherwise edits to them would not show up.
 (when agent-tree--reload
-  (dolist (module '(agent-tree-core agent-tree-status agent-tree-titles agent-tree-llm agent-tree-events agent-tree-discord agent-tree-remote agent-tree-render agent-tree-commands agent-tree-moves agent-tree-host))
+  (dolist (module '(agent-tree-core agent-tree-status agent-tree-titles agent-tree-llm agent-tree-events agent-tree-discord agent-tree-remote agent-tree-render agent-tree-commands agent-tree-moves))
     (load (expand-file-name (format "%s.el" module) agent-tree--dir) nil t)))
 
 (require 'agent-tree-core)
@@ -71,7 +71,6 @@
 (require 'agent-tree-render)
 (require 'agent-tree-commands)
 (require 'agent-tree-moves)
-(require 'agent-tree-host)
 
 (declare-function evil-define-key* "evil")
 (declare-function evil-set-initial-state "evil")

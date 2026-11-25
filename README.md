@@ -20,7 +20,7 @@ SESSION                                     AGE  SUMMARY
 - Move sessions around org-style (`M-j/k/h/l`, replant) while the real fork lineage is kept separately and can be restored.
 - Closed sessions stay in the tree and resume from where they were, also after an Emacs restart.
 - Open as a bottom panel (so your session stays visible) or as the whole window.
-- Sessions on an always-on machine (a Raspberry Pi) appear in the same view, tagged, with the same status, age, summary and Discord badge. From here you start tasks there, send instructions and stop turns (`t`, `i`, `I`); they keep running when this machine sleeps. See "Remote hosts".
+- Sessions on another machine (e.g. a Raspberry Pi) appear in the same view, tagged, with the same status, age, summary and Discord badge. `RET` opens one here in a normal agent-shell buffer whose agent runs on that machine; `t` starts a new one there. See "Remote hosts".
 
 ## Requirements
 
@@ -45,8 +45,8 @@ Load `agent-tree.el` and run `M-x agent-tree` (currently also bound to `C-c v t`
 | `E` | set the emoji |
 | `a` / `s` | archive / show archived |
 | `F` | filter: `s` status, `t` text, `d` directory, `a` active within, `c` clear |
-| `i` / `I` | send an instruction to the session (queued if it's busy) / stop its current turn, without opening it; works on local and remote sessions |
-| `t` | start a new task on a remote host |
+| `i` / `I` | send an instruction to the session (queued if it's busy) / stop its current turn, without opening it (any session open here, local or remote) |
+| `t` | new session whose agent runs on a remote host, in a directory there |
 | `M-j` `M-k` | move down / up among siblings (with its forks) |
 | `M-h` / `M-l` | out of its parent / into the sibling above |
 | `r` (or `P`) | replant anywhere, picked from a list |
@@ -59,26 +59,31 @@ Titles rank by who set them (you > the agent > the model > the first-prompt gues
 
 ## Remote hosts (e.g. a Raspberry Pi)
 
-For an always-on machine that runs your agents, so you can start a task and stop worrying about the machine you're sitting at. Off by default.
+Agents can run on another machine (e.g. an always-on Raspberry Pi) while you work with them here, in the same agent-shell buffers as local sessions. Off by default.
 
-**How it works.** The sessions live in an Emacs daemon on the host, running agent-shell as usual. This machine never runs them; it only looks and relays:
+**How it works.** Everything agent-related lives on the host: the ACP agent (`claude-agent-acp`, or another provider's), its tools and MCP servers, your files and the saved sessions. This machine only runs the agent-shell buffer:
 
-- *Looking.* While the tree is visible (every `agent-tree-remote-interval`, 30 s) it runs `agent-tree-snapshot.py` on the host over `ssh`. The script is sent on stdin, so nothing is installed for it; it reads `~/.claude`, the ask-human state files and tmux there, and asks the host's Emacs for its view (real agent-shell status, titles, summaries, which sessions it runs). The call is an asynchronous subprocess with a hard timeout (`agent-tree-remote-timeout`) on a shared connection, never TRAMP: it can't block Emacs, and later checks take a fraction of a second.
-- *Relaying.* `i`, `t` and `I` send one request to the host's Emacs (`emacsclient -e '(agent-tree-host-call …)'`, see `agent-tree-host.el`): send an instruction (queued behind the current turn if the agent is busy), start a new session in a directory with a task, or stop a turn. Requests and replies are base64 JSON, so any text arrives intact. Nothing on the host ever prompts.
-- *Going in.* `RET` on a session the host's Emacs runs opens that session's agent-shell inside the host's Emacs, in a terminal buffer (`emacsclient -t`); detaching leaves it running. Sessions in tmux attach to their pane; closed ones offer to resume.
+```
+ this machine                          host (e.g. the Pi)
+ agent-shell buffer  ── ssh pipe ──▶  claude-agent-acp ─▶ claude ─▶ tools, MCP
+ (prompt, output)    ◀─ ACP JSON ──                  └─▶ files, ~/.claude/projects
+```
 
-**What you see.** Remote rows are tagged (`pi`) in their own section under the local ones (`agent-tree-remote-placement` = `mixed` mixes them in). An unreachable host's rows turn gray with a `?` and the section header says why (`agent-tree-remote-unreachable` = `hide` removes them); nothing hangs. Rename, archive, move and filter work on remote rows and survive the next sync; `f`, `gR` and `x` don't apply.
+- *Running.* A remote session's agent is started as `ssh HOST PATH=… claude-agent-acp`. Only ACP messages cross the network; files are read and edited on the host by the agent's own tools (agent-shell's client-side file access is off for these buffers, as are its transcripts and `@` file completion). The buffer sits in an empty placeholder directory, `agent-tree-remote-mirror-dir`/HOST/remote/path/, which agent-shell's path resolver turns back into the host's path.
+- *Connection drops.* The agent exits with the ssh connection, so a turn in progress stops. The session is saved on the host: `RET` resumes it by its session id and replays the history (`agent-tree-remote-restore`).
+- *Looking.* While the tree is visible (every `agent-tree-remote-interval`, 30 s) it runs `agent-tree-snapshot.py` on the host over `ssh`. The script is sent on stdin, so nothing is installed for it; it reads `~/.claude`, the ask-human state files and tmux there. The call is an asynchronous subprocess with a hard timeout (`agent-tree-remote-timeout`) on a shared connection, never TRAMP: it can't block Emacs, and later checks take a fraction of a second.
+
+**What you see.** Remote rows are tagged (`pi`) in their own section under the local ones (`agent-tree-remote-placement` = `mixed` mixes them in). A session open here is one row: status, title and summary come from its buffer, like a local session; Discord state comes from the host. `RET` on a session not open here resumes it here (asking first if another process on the host has it open; one in tmux there attaches to its pane instead). An unreachable host's rows turn gray with a `?` and the section header says why (`agent-tree-remote-unreachable` = `hide` removes them); nothing hangs. Rename, archive, move and filter work on remote rows and survive the next sync; `i`, `I`, `f`, `gR` and `x` need the session open here.
 
 **Setup.**
-1. On the host: an Emacs daemon that stays up (e.g. a systemd user service with lingering), with agent-shell configured and agent-tree loaded (`agent-tree.el`; it loads `agent-tree-host.el`). Headless agents should not stop for permission prompts nobody will see (e.g. agent-shell's `bypassPermissions` session mode, or the ask-human Discord bridge).
-2. `ssh` key login from this machine to the host, and `python3` there.
-3. Here: `(setopt agent-tree-remote-hosts '(("pi" :ssh "pi")))`. If emacsclient isn't at `~/.local/bin/emacsclient` on the host, add `:emacsclient "/path/to/emacsclient"`.
+1. On the host: the agent installed and logged in (e.g. `claude-agent-acp` and Claude Code), `python3`, and `ssh` key login from this machine. Nothing else; no Emacs needed there.
+2. Here: `(setopt agent-tree-remote-hosts '(("pi" :ssh "pi")))`. If the agent isn't on a non-interactive shell's PATH there, set `agent-tree-remote-agent-env` (default puts `~/.local/node/bin` and `~/.local/bin` first), or `:env` per host.
 
-**Tested** with fake `ssh` programs, a fixture home, and end to end against a real Emacs daemon standing in for the host (instructions, new tasks, interrupts, `RET`, error messages); the snapshot script and connection sharing also against the real Pi. Not yet with agent-shell running real agents in the Pi's daemon.
+**Tested** with fake `ssh` programs and a fake agent-shell (paths, buffer settings, one row per session, `RET`/`t`/`i`/`I`, dropped connections), with the real agent-shell (its agent is started through ssh), and against a real Pi: a new session ran there, the connection was cut, and `RET` resumed it with its history and context.
 
 ## Privacy
 
-Remote hosts are reached only over your own `ssh`; the snapshot and relayed instructions go nowhere else. After each finished turn, one small Claude Haiku call receives the first prompt (up to 400 characters), the last prompt (600), the end of the agent's last message (700) and the current title. Set `agent-tree-llm-enabled` to nil to turn that off.
+Remote hosts are reached only over your own `ssh`; the snapshot and the agent connection go nowhere else. After each finished turn, one small Claude Haiku call receives the first prompt (up to 400 characters), the last prompt (600), the end of the agent's last message (700) and the current title. Set `agent-tree-llm-enabled` to nil to turn that off.
 
 ## Layout
 
@@ -91,8 +96,7 @@ Remote hosts are reached only over your own `ssh`; the snapshot and relayed inst
 | `agent-tree-llm.el` | the model calls (titles, status, emoji, summaries) |
 | `agent-tree-events.el` | agent-shell events, syncing live buffers, recording forks |
 | `agent-tree-discord.el` | Discord-mode (ask-human) badge and legend |
-| `agent-tree-remote.el` | sessions on other machines: background ssh checks, rows, jumping in, relaying `i` / `t` / `I` |
-| `agent-tree-host.el` | the other side: the API the always-on machine's Emacs serves (export, send, new, interrupt) |
+| `agent-tree-remote.el` | sessions on other machines: background ssh checks, rows, agent-shell buffers whose agent runs there, `RET` / `t` / `i` / `I` |
 | `agent-tree-snapshot.py` | the script sent to a remote host to list its sessions (read-only, standard library only) |
 | `agent-tree-render.el` | rows, columns, legend, filter, refresh |
 | `agent-tree-commands.el`, `agent-tree-moves.el` | the commands; org-style moving, new sessions |

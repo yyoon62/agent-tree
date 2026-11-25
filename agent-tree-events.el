@@ -13,6 +13,8 @@
 (declare-function agent-shell-last-activity-time "agent-shell")
 (declare-function agent-shell-subscribe-to "agent-shell")
 (declare-function shell-maker-busy "shell-maker")
+(declare-function agent-tree--remote-buffer-host "agent-tree-remote")
+(declare-function agent-tree--remote-display-dir "agent-tree-remote")
 
 ;;;; Events -------------------------------------------------------------------
 
@@ -100,7 +102,10 @@
         (agent-tree--infer-parent uid)
         (agent-tree--backfill-snippet uid)
         (agent-tree--sync-title buf uid)
-        (agent-tree--put uid :cwd (agent-tree--cwd buf))
+        (agent-tree--put uid :cwd (or (agent-tree--remote-display-dir buf) (agent-tree--cwd buf)))
+        ;; A buffer whose agent runs on a host belongs in that host's section.
+        (when-let* ((host (agent-tree--remote-buffer-host buf)))
+          (agent-tree--put uid :host host))
         (when-let* ((time (ignore-errors
                             (agent-shell-last-activity-time :shell-buffer buf))))
           (agent-tree--put uid :activity time))
