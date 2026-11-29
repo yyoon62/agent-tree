@@ -12,6 +12,8 @@ It can also run locally (that is how it is tested).  It reads:
                                   id, cwd, busy/idle, auto name
   ~/.claude/projects/*/<id>.jsonl transcripts: title, first/last messages,
                                   fork parent, last activity
+  ~/.ask-human/groot/status.json  sessions run or relayed by groot (the Discord
+                                  daemon), by session id: thread and state
   ~/.ask-human/sessions/*.json    sessions in Discord mode; joined to a
                                   session through the parent pids they list
   tmux                            which pane a live session runs in
@@ -27,7 +29,8 @@ Output (one JSON object):
                  "status", "activity", "started", "first_prompt",
                  "last_prompt", "last_text", "fork_parent", "entrypoint",
                  "tmux": {"session", "window", "pane"} | null,
-                 "discord": {"thread", "waiting", "updated"} | null}]}
+                 "discord": {"thread", "waiting", "updated",
+                             "groot", "working"} | null}]}
 """
 
 import argparse
@@ -44,6 +47,7 @@ from pathlib import Path
 HOME = Path.home()
 CLAUDE = Path(os.environ.get("AGENT_TREE_CLAUDE_DIR", HOME / ".claude"))
 ASK_HUMAN = Path(os.environ.get("ASK_HUMAN_STATE_DIR", HOME / ".ask-human" / "sessions"))
+GROOT_STATUS = ASK_HUMAN.parent / "groot" / "status.json"
 OPENCODE_DB = Path(os.environ.get("AGENT_TREE_OPENCODE_DB",
                                   HOME / ".local" / "share" / "opencode" / "opencode.db"))
 
@@ -247,9 +251,26 @@ def discord_for(live):
             if sid:
                 out[sid] = {"thread": data.get("thread"),
                             "waiting": bool(data.get("waiting")),
-                            "updated": data.get("updated")}
+                            "updated": data.get("updated"),
+                            "groot": False, "working": False}
                 break
+    for sid, st in groot_status().items():
+        if st.get("state") not in ("working", "waiting") and not st.get("handoff"):
+            continue  # an idle groot thread is just a closed session
+        d = out.setdefault(sid, {"thread": None, "waiting": False, "updated": None})
+        d.update(thread=d["thread"] or st.get("thread"), groot=True,
+                 waiting=d["waiting"] or st.get("state") == "waiting",
+                 working=st.get("state") == "working",
+                 updated=max(d["updated"] or 0, st.get("updated") or 0) or None)
     return out
+
+
+def groot_status():
+    """{session id: {thread, thread_id, state, updated, handoff}} from groot, or {}.
+    state is "working" (a Discord turn is queued or running), "waiting" (it replied
+    and it's your move) or "idle"; handoff means a terminal session was handed to it."""
+    data = load_json(GROOT_STATUS)
+    return data if isinstance(data, dict) else {}
 
 
 def opencode_sessions(now, days, limit):
@@ -342,6 +363,9 @@ def main():
         except OSError:
             continue
     wanted = {sid for sid in live if sid in transcripts}
+    # groot sessions working or waiting on you are worth showing however old they are
+    wanted |= {sid for sid, d in discord.items() if d.get("groot") and sid in transcripts
+               and (d["working"] or d["waiting"])}
     recent = sorted(transcripts, key=lambda s: transcripts[s][1], reverse=True)
     for sid in recent:
         if len(wanted) >= args.max:

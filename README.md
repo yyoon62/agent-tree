@@ -86,7 +86,7 @@ Agents can run on another machine (e.g. an always-on Raspberry Pi) while you wor
 - *Connection drops.* The agent exits with the ssh connection, so a turn in progress stops. The session is saved on the host: `RET` resumes it by its session id and replays the history (`agent-tree-remote-restore`).
 - *Looking.* While the tree is visible (every `agent-tree-remote-interval`, 30 s) it runs `agent-tree-snapshot.py` on the host over `ssh`. The script is sent on stdin, so nothing is installed for it; it reads `~/.claude`, OpenCode's database, the ask-human state files and tmux there. The call is an asynchronous subprocess with a hard timeout (`agent-tree-remote-timeout`) on a shared connection, never TRAMP: it can't block Emacs, and later checks take a fraction of a second.
 
-**What you see.** Remote rows are tagged (`pi`) in their own section under the local ones (`agent-tree-remote-placement` = `mixed` mixes them in). A session open here is one row: status, title and summary come from its buffer, like a local session; Discord state comes from the host. `RET` on a session not open here resumes it here (asking first if another process on the host has it open; one in tmux there attaches to its pane instead). An unreachable host's rows turn gray with a `?` and the section header says why (`agent-tree-remote-unreachable` = `hide` removes them); nothing hangs. Rename, archive, move and filter work on remote rows and survive the next sync; `i`, `I`, `f`, `gR` and `x` need the session open here.
+**What you see.** Remote rows are tagged (`pi`) in their own section under the local ones (`agent-tree-remote-placement` = `mixed` mixes them in). A session open here is one row: status, title and summary come from its buffer, like a local session; Discord state comes from the host, including sessions run by groot (ask-human's Discord daemon): one groot is running a turn of shows as working (`◐`), one it replied in shows as needs-input (`●`) with the Discord badge, though no process is alive between turns. `RET` on a session not open here resumes it here (asking first if another process on the host has it open; one in tmux there attaches to its pane instead). An unreachable host's rows turn gray with a `?` and the section header says why (`agent-tree-remote-unreachable` = `hide` removes them); nothing hangs. Rename, archive, move and filter work on remote rows and survive the next sync; `i`, `I`, `f`, `gR` and `x` need the session open here.
 
 **Setup.**
 1. On the host: the agent installed and logged in (e.g. `claude-agent-acp` and Claude Code, and/or `opencode`), `python3`, and `ssh` key login from this machine. Nothing else; no Emacs needed there.
@@ -108,7 +108,7 @@ Remote hosts are reached only over your own `ssh`; the snapshot and the agent co
 | `agent-tree-titles.el` | titles: who set them, buffer names |
 | `agent-tree-llm.el` | the model calls (titles, status, emoji, summaries) |
 | `agent-tree-events.el` | agent-shell events, syncing live buffers, recording forks |
-| `agent-tree-discord.el` | Discord-mode (ask-human) badge and legend |
+| `agent-tree-discord.el` | Discord-mode (ask-human) badge and legend; merges groot's `~/.ask-human/groot/status.json` by session id |
 | `agent-tree-remote.el` | sessions on other machines: background ssh checks, rows, agent-shell buffers whose agent runs there, `RET` / `t` / `i` / `I` |
 | `agent-tree-snapshot.py` | the script sent to a remote host to list its sessions (read-only, standard library only) |
 | `agent-tree-render.el` | rows, columns, legend, filter, refresh |

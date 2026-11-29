@@ -297,6 +297,34 @@
   (check "and returns when the host is configured again" (row "Fix login bug")))
 
 ;; ---- the real snapshot script through the whole chain -----------------------------------
+(message "groot sessions (no process between turns):")
+(let ((snap (expand-file-name "snap-groot.json" agent-tree-test-tmp)))
+  (write-bytes snap (json-serialize
+                     (list :version 1 :host "raspberrypi" :time now :tmux t
+                           :sessions (vector
+                                      (sess 7 "Groot waiting" nil nil "Done. What next?"
+                                            :discord (list :thread "groot w" :waiting t :updated now :groot t :working :false))
+                                      (sess 8 "Groot working" nil nil "Starting."
+                                            :discord (list :thread "groot k" :waiting :false :updated now :groot t :working t))))))
+  (setenv "CANNED_JSON" snap) (ssh-with ssh-canned)
+  (agent-tree--remote-set "pi" :ok nil :time nil)
+  (fetch-and-wait) (redraw)
+  (check "a closed session groot replied in is needs-input (●), not closed" (string-match-p "●" (or (row "Groot waiting") "")))
+  (check "...with the Discord badge" (string-match-p "pi D " (or (row "Groot waiting") "")))
+  (check "a closed session groot is running a turn of is working (◐)" (string-match-p "◐" (or (row "Groot working") "")))
+  (check "the badge tooltip says it's via groot"
+         (let ((r (row "Groot waiting")) (tip nil))
+           (with-current-buffer agent-tree-buffer-name
+             (save-excursion
+               (goto-char (point-min))
+               (when (search-forward "Groot waiting" nil t)
+                 (let ((bol (line-beginning-position)) (eol (line-end-position)))
+                   (setq tip (cl-loop for i from bol below eol
+                                      for h = (get-text-property i 'help-echo)
+                                      when (and (stringp h) (string-match-p "via groot" h)) return h))))))
+           (and r tip)))
+  (setenv "CANNED_JSON" snap-full))
+
 (message "end to end: real snapshot script -> tree:")
 (when (executable-find "python3")
   (let* ((home (expand-file-name "e2e-home" agent-tree-test-tmp))

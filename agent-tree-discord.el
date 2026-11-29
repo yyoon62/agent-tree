@@ -64,6 +64,7 @@ An inline SVG on graphical displays, else the text stand-in."
 (defvar agent-tree--discord-sessions nil
   "Live Discord-mode sessions (plists from ask-human), read at each refresh.")
 (defvar agent-tree--discord-watch nil)
+(defvar agent-tree--groot-watch nil)
 
 (defun agent-tree--read-discord-sessions ()
   "Status plists of live ask-human servers in Discord mode."
@@ -86,19 +87,46 @@ An inline SVG on graphical displays, else the text stand-in."
            (proc (map-elt client :process)))
       (and (processp proc) (process-id proc)))))
 
+(defvar agent-tree--groot-status nil
+  "groot's per-session status (a hash: session id -> hash), read at each refresh.")
+
+(defun agent-tree--groot-status-file ()
+  "groot (the Discord daemon in ask-human) writes its status next to ask-human's."
+  (expand-file-name "../groot/status.json" (expand-file-name agent-tree-discord-dir)))
+
+(defun agent-tree--read-groot-status ()
+  "groot's status file as a hash of session id -> hash (thread, state, handoff...)."
+  (ignore-errors
+    (json-parse-string
+     (with-temp-buffer (insert-file-contents (agent-tree--groot-status-file)) (buffer-string))
+     :object-type 'hash-table :null-object nil :false-object nil)))
+
 (defun agent-tree--discord-session (buf)
-  "ask-human status plist for BUF if it is in Discord mode, else nil."
-  (when-let* ((buf)
-              (pid (agent-tree--buffer-pid buf)))
-    (seq-find (lambda (s) (memq pid (plist-get s :ancestors)))
-              agent-tree--discord-sessions)))
+  "Discord status plist for BUF (:thread :waiting ...), or nil if not on Discord.
+From ask-human's file for the session's process (Discord mode on), merged with
+groot's state for its session id (groot replied and is waiting on you, or is
+running a turn of it from Discord)."
+  (when buf
+    (let* ((pid (agent-tree--buffer-pid buf))
+           (s (and pid (seq-find (lambda (s) (memq pid (plist-get s :ancestors)))
+                                 agent-tree--discord-sessions)))
+           (sid (and agent-tree--groot-status (agent-tree--session-id buf)))
+           (g (and sid (gethash sid agent-tree--groot-status)))
+           (state (and g (gethash "state" g))))
+      (cond ((and g (or s (member state '("working" "waiting"))))
+             (append (list :waiting (or (plist-get s :waiting) (equal state "waiting"))
+                           :thread (or (plist-get s :thread) (gethash "thread" g))
+                           :groot t)
+                     s))
+            (s s)))))
 
 (defun agent-tree--discord-badge (buf)
   "Badge string (with trailing space) for BUF's Discord mode, or \"\"."
   (if-let* ((s (agent-tree--discord-session buf)))
       (let ((waiting (plist-get s :waiting)))
         (propertize (concat (agent-tree--discord-icon (if waiting 'waiting 'on)) " ")
-                    'help-echo (format "Discord mode on%s · thread: %s"
+                    'help-echo (format "%s%s · thread: %s"
+                                       (if (plist-get s :groot) "On Discord via groot" "Discord mode on")
                                        (if waiting ", waiting for your reply" "")
                                        (or (plist-get s :thread) "(none yet)"))))
     ""))
@@ -135,7 +163,15 @@ VIEW is a hash of uids."
     (setq agent-tree--discord-watch
           (ignore-errors
             (file-notify-add-watch dir '(change)
-                                   (lambda (_ev) (agent-tree--refresh-soon)))))))
+                                   (lambda (_ev) (agent-tree--refresh-soon))))))
+  (when agent-tree--groot-watch
+    (ignore-errors (file-notify-rm-watch agent-tree--groot-watch)))
+  (let ((gdir (file-name-directory (agent-tree--groot-status-file))))
+    (setq agent-tree--groot-watch
+          (and (file-directory-p gdir)
+               (ignore-errors
+                 (file-notify-add-watch gdir '(change)
+                                        (lambda (_ev) (agent-tree--refresh-soon))))))))
 
 (agent-tree--discord-watch-start)
 

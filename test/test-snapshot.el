@@ -49,6 +49,7 @@
        (sid-old  "44444444-0000-0000-0000-000000000004")
        (sid-big  "55555555-0000-0000-0000-000000000005")
        (sid-dead "66666666-0000-0000-0000-000000000006")
+       (sid-groot "88888888-0000-0000-0000-000000000008")
        (proj (expand-file-name ".claude/projects/-srv-app" home)))
   (make-directory (expand-file-name ".claude/sessions" home) t)
   (make-directory (expand-file-name ".ask-human/sessions" home) t)
@@ -83,6 +84,17 @@
   ;; ask-human: Discord mode, waiting; the MCP server's parents include the live claude pid
   (write-region (json-serialize (list :pid spid :ancestors (vector cpid 1) :thread "ask-human · test" :waiting t :updated now))
                 nil (expand-file-name (format ".ask-human/sessions/%d.json" spid) home))
+  ;; groot: a closed session waiting on you, an old one it is running a turn of, an
+  ;; idle one (no Discord info), and the live ask-human session also handed to it
+  (write-json-lines (expand-file-name (concat sid-groot ".jsonl") proj) (list (msg "user" "groot job") (asst "working on it")))
+  (touch-age (expand-file-name (concat sid-groot ".jsonl") proj) (* 10 86400))
+  (make-directory (expand-file-name ".ask-human/groot" home) t)
+  (write-region (json-serialize
+                 (list (intern (concat ":" sid-ai)) (list :thread "parser thread" :thread_id "1" :state "waiting" :updated now :handoff :false)
+                       (intern (concat ":" sid-groot)) (list :thread "groot job" :thread_id "2" :state "working" :updated now :handoff :false)
+                       (intern (concat ":" sid-fork)) (list :thread "fork thread" :thread_id "3" :state "idle" :updated now :handoff :false)
+                       (intern (concat ":" sid-live)) (list :thread "groot name" :thread_id "4" :state "idle" :updated now :handoff t)))
+                nil (expand-file-name ".ask-human/groot/status.json" home))
 
   (message "reading a host's sessions:")
   (let* ((data (run-snapshot "--days" "1"))
@@ -97,6 +109,16 @@
     (check "the Discord thread is attached to the right session through the parent pids" (equal (alist-get 'thread (alist-get 'discord live)) "ask-human · test"))
     (check "and its waiting flag" (eq (alist-get 'waiting (alist-get 'discord live)) t))
     (check "other sessions have no Discord info" (null (alist-get 'discord (by-sid data sid-fork))))
+    (message "groot:")
+    (let ((ai (alist-get 'discord (by-sid data sid-ai))))
+      (check "a closed session groot replied in is on Discord, via groot, waiting on you"
+             (and ai (eq (alist-get 'groot ai) t) (eq (alist-get 'waiting ai) t) (equal (alist-get 'thread ai) "parser thread"))))
+    (let ((g (by-sid data sid-groot)))
+      (check "a session groot is running a turn of is listed even when older than --days" g)
+      (check "and marked working, not waiting" (and g (eq (alist-get 'working (alist-get 'discord g)) t) (not (alist-get 'waiting (alist-get 'discord g))))))
+    (let ((d (alist-get 'discord live)))
+      (check "a handed-off live session keeps ask-human's thread and waiting flag, and is marked groot"
+             (and (equal (alist-get 'thread d) "ask-human · test") (eq (alist-get 'waiting d) t) (eq (alist-get 'groot d) t))))
     (message "closed sessions, titles and lineage:")
     (let ((fork (by-sid data sid-fork)))
       (check "a transcript with no live process is listed as not alive" (and fork (not (alist-get 'alive fork))))

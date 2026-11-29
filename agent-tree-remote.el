@@ -198,16 +198,26 @@ terminal buffer called NAME and returns the buffer."
   "Status of remote session UID."
   (let ((host (agent-tree--get uid :host)))
     (cond ((agent-tree--remote-stale-p host) 'stale)
-          ((not (agent-tree--get uid :remote-alive)) 'closed)
+          ((and (not (agent-tree--get uid :remote-alive))
+                (not (agent-tree--remote-groot-active-p uid)))
+           'closed)
           (t (or (agent-tree--get uid :remote-status) 'idle)))))
+
+(defun agent-tree--remote-groot-active-p (uid)
+  "Non-nil if groot (the Discord daemon) is running a turn of remote session UID
+or waiting on your reply.  Such a session has no live process between turns."
+  (let ((d (agent-tree--get uid :remote-discord)))
+    (and (alist-get 'groot d) (or (alist-get 'waiting d) (alist-get 'working d)))))
 
 (defun agent-tree--remote-uid (name sid) (format "%s:%s" name sid))
 
 (defun agent-tree--remote-derive-status (s)
   "Status symbol for snapshot session S (an alist)."
-  (let ((text (alist-get 'last_text s)))
-    (cond ((not (alist-get 'alive s)) 'closed)
-          ((alist-get 'waiting (alist-get 'discord s)) 'needs-input)
+  (let ((text (alist-get 'last_text s))
+        (d (alist-get 'discord s)))
+    (cond ((alist-get 'waiting d) 'needs-input)
+          ((alist-get 'working d) 'working)
+          ((not (alist-get 'alive s)) 'closed)
           ((equal (alist-get 'status s) "busy") 'working)
           ((and text (eq (agent-tree--classify-tail text) 'needs-input)) 'needs-input)
           (text 'done)
@@ -407,7 +417,8 @@ its status and summary, so only the host-side facts (Discord) are copied."
     (if (and d (not (agent-tree--remote-stale-p host)))
         (let ((waiting (alist-get 'waiting d)))
           (propertize (concat (agent-tree--discord-icon (if waiting 'waiting 'on)) " ")
-                      'help-echo (format "Discord mode on%s (on %s) · thread: %s"
+                      'help-echo (format "%s%s (on %s) · thread: %s"
+                                         (if (alist-get 'groot d) "On Discord via groot" "Discord mode on")
                                          (if waiting ", waiting for your reply" "")
                                          host (or (alist-get 'thread d) "(none yet)"))))
       "")))
