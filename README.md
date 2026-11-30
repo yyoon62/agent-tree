@@ -2,7 +2,7 @@
 
 A tree view of your [agent-shell](https://github.com/xenodium/agent-shell) sessions for Emacs. Every session is listed under the one it was forked from, with a status, its age and a one-line summary of where it stands, so you can run many agent topics at once and still find your way around.
 
-**Status: private, work in progress.** The code as developed in `~/.emacs.d/config`, now split into modules. Not yet packaged for others: it still binds `C-c v t` itself, the Discord module is always loaded, the model calls are on by default, and no license is chosen. See "Before sharing" below.
+**Status: work in progress.** The code as developed in `~/.emacs.d/config`, now split into modules. Not yet packaged for others: it still binds `C-c v t` itself, the Discord module is always loaded, the model calls are on by default. See "Before sharing" below.
 
 ## What you get
 
@@ -132,4 +132,7 @@ Tests simulate agent-shell with stubs and write only to a scratch directory, nev
 - Move the Discord section (needs the author's private `ask-human` setup) into an optional file.
 - Default the model calls to off, or make opting in very visible.
 - It uses a few private agent-shell functions (`agent-shell--start` and friends); an agent-shell update can break it.
-- Choose a license (agent-shell is GPL-3).
+
+## License
+
+GPL-3.0-or-later, the same as agent-shell. See [LICENSE](LICENSE).

@@ -1,5 +1,8 @@
 ;;; agent-tree.el --- Tree view of agent-shell sessions and their forks -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Young Yoon
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Commentary:
 ;;
 ;; `M-x agent-tree' (bound to C-c v t; C-u C-c v t for the other layout, a
