@@ -166,6 +166,7 @@
   (check "its status comes from the buffer here (working), not the snapshot (idle)" (string-match-p "◐" (car (rows "Remote app work"))))
   (write-snap (sess sid-a "Remote app work" t :discord (list :thread "ask-human · x" :waiting :false :updated now))
               (sess sid-b "Closed pi chat" nil))
+  (setq agent-tree-discord-enabled t)
   (fetch-and-wait) (redraw)
   (check "its Discord badge still comes from the host" (string-match-p "pi D " (car (rows "Remote app work"))))
   (write-snap (sess sid-b "Closed pi chat" nil))

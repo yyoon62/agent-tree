@@ -55,7 +55,7 @@
 (defcustom agent-tree-default-layout 'split
   "How `agent-tree' opens by default: `split' or `full'.
 `split' is a panel (see `agent-tree-panel-side').
-A prefix argument (C-u C-c v t) uses the other one."
+A prefix argument (C-u M-x agent-tree) uses the other one."
   :type '(choice (const split) (const full)))
 
 (defcustom agent-tree-panel-side 'below
@@ -182,12 +182,12 @@ Used to name a session from its first prompt; when nil or when it returns
 nil, the first line of the prompt is used."
   :type '(choice (const nil) function))
 
-(defcustom agent-tree-llm-enabled t
-  "When non-nil, a small Claude model titles and classifies sessions.
-After each finished turn the first prompt, last prompt and the tail of the
-agent's last message are sent to the Anthropic API (see
-`agent-tree-classify.py').  Needs ANTHROPIC_API_KEY in Emacs' environment;
-without it the keyword/regexp heuristics are used."
+(defcustom agent-tree-llm-enabled nil
+  "Non-nil means a small Claude model titles and classifies sessions.
+Off by default.  When on, after each finished turn the first prompt,
+last prompt and the tail of the agent's last message are sent to the
+Anthropic API (see `agent-tree-classify.py').  Needs ANTHROPIC_API_KEY
+in Emacs' environment; without it the keyword/regexp heuristics are used."
   :type 'boolean)
 
 (defcustom agent-tree-llm-model "claude-haiku-5-5"

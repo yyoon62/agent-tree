@@ -404,7 +404,7 @@ its status and summary, so only the host-side facts (Discord) are copied."
 (defun agent-tree--remote-discord-badge (uid)
   (let ((d (agent-tree--get uid :remote-discord))
         (host (agent-tree--get uid :host)))
-    (if (and d (not (agent-tree--remote-stale-p host)))
+    (if (and agent-tree-discord-enabled d (not (agent-tree--remote-stale-p host)))
         (let ((waiting (alist-get 'waiting d)))
           (propertize (concat (agent-tree--discord-icon (if waiting 'waiting 'on)) " ")
                       'help-echo (format "Discord mode on%s (on %s) · thread: %s"

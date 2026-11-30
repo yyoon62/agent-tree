@@ -2,7 +2,7 @@
 
 A tree view of your [agent-shell](https://github.com/xenodium/agent-shell) sessions for Emacs. Every session is listed under the one it was forked from, with a status, its age and a one-line summary of where it stands, so you can run many agent topics at once and still find your way around.
 
-**Status: work in progress.** The code as developed in `~/.emacs.d/config`, now split into modules. Not yet packaged for others: it still binds `C-c v t` itself, the Discord module is always loaded, the model calls are on by default. See "Before sharing" below.
+**Status: work in progress.** Not on MELPA yet; load it from a clone. It uses a few private agent-shell functions (`agent-shell--start` and friends), so an agent-shell update can break it.
 
 ## What you get
 
@@ -26,12 +26,21 @@ SESSION                                     AGE  SUMMARY
 
 - Emacs with [agent-shell](https://github.com/xenodium/agent-shell) running Claude Code, [OpenCode](https://opencode.ai), or both (see "Agents").
 - For Claude sessions, Claude Code's session files in `~/.claude/projects/` (fork lineage and last-message backfill read them).
-- Python 3 and `ANTHROPIC_API_KEY` visible to Emacs, for titles, status and summaries (optional: without them simpler heuristics are used).
+- Optional: Python 3 and `ANTHROPIC_API_KEY` visible to Emacs, for model-written titles, status and summaries. Off by default (`agent-tree-llm-enabled`); without it simpler heuristics are used.
 - [evil](https://github.com/emacs-evil/evil) is optional; the keys below are vim-style.
 
 ## Use
 
-Load `agent-tree.el` and run `M-x agent-tree` (currently also bound to `C-c v t`; `C-u` gives the other layout, panel or whole window).
+Load `agent-tree.el` and run `M-x agent-tree` (`C-u` gives the other layout, panel or whole window). No key is bound for you; for example:
+
+```elisp
+(add-to-list 'load-path "~/code/agent-tree")
+(require 'agent-tree)
+(keymap-global-set "C-c v t" #'agent-tree)
+;; Optional extras, both off by default:
+;; (setopt agent-tree-llm-enabled t)      ; model titles and summaries (see Privacy)
+;; (setopt agent-tree-discord-enabled t)  ; Discord badges from an ask-human MCP server
+```
 
 | Key | Does |
 |---|---|
@@ -96,7 +105,7 @@ Agents can run on another machine (e.g. an always-on Raspberry Pi) while you wor
 
 ## Privacy
 
-Remote hosts are reached only over your own `ssh`; the snapshot and the agent connection go nowhere else. After each finished turn, one small Claude Haiku call receives the first prompt (up to 400 characters), the last prompt (600), the end of the agent's last message (700) and the current title. Set `agent-tree-llm-enabled` to nil to turn that off.
+Remote hosts are reached only over your own `ssh`; the snapshot and the agent connection go nowhere else. After each finished turn, one small Claude Haiku call receives the first prompt (up to 400 characters), the last prompt (600), the end of the agent's last message (700) and the current title. This only happens if you set `agent-tree-llm-enabled` to t (it's off by default).
 
 ## Layout
 
@@ -125,13 +134,6 @@ test/run.sh filter     # only tests with "filter" in their name
 ```
 
 Tests simulate agent-shell with stubs and write only to a scratch directory, never to your real tree data. `test-no-tree-context` uses the real agent-shell code and is skipped unless it's found (`AGENT_SHELL_BUILD`).
-
-## Before sharing
-
-- Take the global key binding out of the package.
-- Move the Discord section (needs the author's private `ask-human` setup) into an optional file.
-- Default the model calls to off, or make opting in very visible.
-- It uses a few private agent-shell functions (`agent-shell--start` and friends); an agent-shell update can break it.
 
 ## License
 

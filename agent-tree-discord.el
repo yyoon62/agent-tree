@@ -27,6 +27,13 @@
 (defvar agent-shell--state)   ; agent-shell's buffer-local state
 (defvar agent-tree--live)     ; defined under Rendering
 
+(defcustom agent-tree-discord-enabled nil
+  "When non-nil, show which sessions are in ask-human's Discord mode.
+Needs the ask-human MCP server, which writes status files to
+`agent-tree-discord-dir'.  Off by default: nothing is read or watched."
+  :type 'boolean
+  :group 'agent-tree)
+
 (defcustom agent-tree-discord-dir "~/.ask-human/sessions"
   "Directory where ask-human writes a status file per session in Discord mode."
   :type 'directory
@@ -66,9 +73,13 @@ An inline SVG on graphical displays, else the text stand-in."
 (defvar agent-tree--discord-watch nil)
 
 (defun agent-tree--read-discord-sessions ()
-  "Status plists of live ask-human servers in Discord mode."
+  "Status plists of live ask-human servers in Discord mode.
+Nil unless `agent-tree-discord-enabled'; starts the directory watch the
+first time it is needed."
   (let ((dir (expand-file-name agent-tree-discord-dir)))
-    (when (file-directory-p dir)
+    (when (and agent-tree-discord-enabled (not agent-tree--discord-watch))
+      (agent-tree--discord-watch-start))
+    (when (and agent-tree-discord-enabled (file-directory-p dir))
       (delq nil
             (mapcar (lambda (f)
                       (ignore-errors
@@ -107,7 +118,8 @@ An inline SVG on graphical displays, else the text stand-in."
   "Legend fragment counting the sessions of VIEW in Discord mode, or \"\".
 VIEW is a hash of uids."
   (let (live)
-    (maphash
+    (when agent-tree-discord-enabled
+     (maphash
      (lambda (u _v)
        (if-let* ((buf (cdr (assoc u agent-tree--live))))
            (when-let* ((s (agent-tree--discord-session buf))) (push s live))
@@ -115,7 +127,7 @@ VIEW is a hash of uids."
            (when (and host d (agent-tree--remote-configured-p host)
                       (not (agent-tree--remote-stale-p host)))
              (push (list :waiting (alist-get 'waiting d)) live)))))
-     view)
+     view))
     (let ((waiting (seq-count (lambda (s) (plist-get s :waiting)) live)))
       (if (null live)
           ""
@@ -131,13 +143,12 @@ VIEW is a hash of uids."
   (when agent-tree--discord-watch
     (ignore-errors (file-notify-rm-watch agent-tree--discord-watch)))
   (let ((dir (expand-file-name agent-tree-discord-dir)))
-    (ignore-errors (make-directory dir t))
+    ;; The ask-human server owns this directory; don't create it.
     (setq agent-tree--discord-watch
-          (ignore-errors
+          (when (file-directory-p dir)
+           (ignore-errors
             (file-notify-add-watch dir '(change)
-                                   (lambda (_ev) (agent-tree--refresh-soon)))))))
-
-(agent-tree--discord-watch-start)
+                                   (lambda (_ev) (agent-tree--refresh-soon))))))))
 
 (provide 'agent-tree-discord)
 ;;; agent-tree-discord.el ends here

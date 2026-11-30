@@ -5,8 +5,8 @@
 
 ;;; Commentary:
 ;;
-;; `M-x agent-tree' (bound to C-c v t; C-u C-c v t for the other layout, a
-;; panel or the whole window) opens the *agent tree* buffer: every
+;; `M-x agent-tree' (with C-u, the other layout: a panel or the whole
+;; window) opens the *agent tree* buffer: every
 ;; agent-shell session, nested under the session it was forked from.
 ;;
 ;; Parent/child links are recorded by advising `agent-shell--start', so any
@@ -37,6 +37,12 @@
 ;;   r  (or P)    replant: move it anywhere, picked from a list
 ;;   u / U        undo the last move / put it back under the session it was forked from       x   kill buffer / forget ghost
 ;;   gr / gR      refresh / re-title with the model                    q   quit
+
+;; No global key is bound; add one yourself, e.g.
+;;   (keymap-global-set "C-c v t" #'agent-tree)
+;;
+;; Optional (both off by default): `agent-tree-llm-enabled' for model titles
+;; and summaries, `agent-tree-discord-enabled' for ask-human Discord badges.
 
 ;;; Code:
 
@@ -248,7 +254,6 @@ the other one: a panel (`split') or the whole window (`full')."
     (agent-tree--remote-ensure-timer)
     (agent-tree--remote-poll t)))
 
-(global-set-key (kbd "C-c v t") #'agent-tree)
 
 ;; On a re-load, re-evaluate the default of every option still at its old
 ;; default (customize-saved values are still honoured).  `defcustom' ignores a re-load, so a changed default
